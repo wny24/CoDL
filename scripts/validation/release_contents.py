@@ -30,7 +30,8 @@ def public_files(root: Path) -> dict[str, bytes]:
         for path in sorted((root / directory).rglob('*')):
             if not path.is_file() or '__pycache__' in path.parts:
                 continue
-            if path.suffix in SOURCE_SUFFIXES or path.name in SOURCE_NAMES:
+            bundled_crosseef = path.is_relative_to(root / 'uni_robot_agent/integrations/crosseef/native')
+            if path.suffix in SOURCE_SUFFIXES or path.name in SOURCE_NAMES or bundled_crosseef:
                 files[path.relative_to(root).as_posix()] = path.read_bytes()
     return files
 

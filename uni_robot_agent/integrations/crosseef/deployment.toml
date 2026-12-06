@@ -1,2 +1,3 @@
 name = "crosseef-sapien"
 robot = "xarm7_g2_gripper"
+native_source = "bundled-v1"

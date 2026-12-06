@@ -2,8 +2,9 @@
 
 The distribution and CLI are `uni-robot-agent`; imports use `uni_robot_agent`.
 The standard installation includes the pinned Codex and Claude SDKs, Textual,
-prompt templates, and skills. Native simulators, checkpoints, hardware runtimes,
-and deployment scripts remain separate from the wheel.
+prompt templates, and skills. Native simulator dependencies, checkpoints and hardware runtimes remain separate
+from the wheel. The Cross-EEF integration includes its four-task native source
+snapshot and assets; its Python/GPU dependencies are installed separately.
 
 These checks cover package contents and installation. Validate native integrations
 separately on their target platforms. During documentation and history cleanup,
@@ -91,8 +92,9 @@ for development. Building or installing locally does not publish a release.
 ### Deployment resources
 
 The wheel and sdist include integration/service deployment TOML recipes. Native
-repositories, simulator assets, actor weights and SAM3 checkpoints stay outside
-the distribution in the explicit runtime cache. The main distribution provides
+repositories, simulator assets, actor weights and SAM3 checkpoints generally stay
+outside the distribution in the explicit runtime cache. Cross-EEF is an exception:
+its supported task sources and assets are bundled with the integration. The main distribution provides
 the CLI and planner SDKs. The separate `uni-robot-agent-runtime` distribution
 provides native workers and the `robouse.backends:uni_robot_agent_worker` entry point,
 without Codex, Claude, MCP or Textual dependencies. Setup installs exactly the

@@ -2,7 +2,11 @@
 
 本接入为 uni-robot-agent 提供基于 **SAPIEN 3** 的双臂仿真环境，包含四个操作任务场景。机器人统一使用 **双 xArm7 + G2 平行夹爪**，复用框架的环境服务、Direct/Clean 工具、MCP 调用和 Web 监控。
 
-CLI 接入名称保留为 `crosseef`。当前场景实现依赖外部 `cross_eef_sim` 源码，通过 `--native-root` 指定位置。
+CLI 接入名称为 `crosseef`。The four task implementations and their assets are bundled
+at `uni_robot_agent/integrations/crosseef/native/`. No external Cross-EEF checkout
+is required. Asset paths are resolved relative to this bundle, independently of
+the working directory. An explicit `--native-root` still selects an external
+checkout for development.
 
 ## 任务场景
 
@@ -19,17 +23,21 @@ CanSortDual 的任务描述还要求优先夹取罐身中段，并在整个过�
 
 ## 机器人资产与控制约定
 
-仓库内提供机器人资产副本：
+The runtime uses this self-contained tree:
 
 ```text
-assets/robots/xarm7_g2_gripper/
-├── xarm7_with_gripper.urdf
-├── meshes/
-├── collision/
-└── visual/
+uni_robot_agent/integrations/crosseef/native/
+├── src/cross_eef_sim/        # Four tasks and their simulation dependencies
+├── assets/
+│   ├── robots/xarm7_g2_gripper/
+│   ├── objects/             # Meshes, PartNet URDFs and associated materials
+│   └── textures/
+└── SHA256SUMS.json           # Snapshot file hashes
 ```
 
-**当前仿真仍加载 `--native-root` 下的同名机器人资产目录**；仓库副本尚未接入运行时加载路径。修改副本不会改变仿真中的机器人。
+The older top-level `assets/robots/` copy is not used by this integration.
+Edit the bundled files above to change the simulation. These assets and sources
+are included in both source and wheel distributions.
 
 - 双臂名称为 `left`、`right`；控制点为 `link_tcp`，相对夹爪基座沿局部 +Z 偏移 0.172 m，坐标轴方向相同。
 - `move` 接收世界坐标系的 `[x, y, z, roll, pitch, yaw]`，单位为米和弧度；状态四元数顺序为 `wxyz`。
@@ -40,18 +48,33 @@ assets/robots/xarm7_g2_gripper/
 
 ## 准备运行环境
 
-主环境运行 uni-robot-agent 和 Agent；独立仿真环境需要 Python、SAPIEN 3、Pinocchio 支持、SciPy、`cross_eef_sim` 依赖，以及版本匹配且包含本接入的 uni-robot-agent。SAPIEN 渲染需要 GPU/Vulkan，即使不打开窗口也一样。
-
-注册已经准备好的仿真解释器：
+Use Linux with GPU/Vulkan support and Python 3.11 for the simulation runtime.
+From the `uni-robot-agent` repository root, install the harness and the tested
+simulation dependency versions into a dedicated environment:
 
 ```bash
-uni-robot-agent setup --integration crosseef \
-  --runtime-python /path/to/sapien-venv/bin/python \
-  --native-root /path/to/crosseef-merged \
+python3.11 -m venv .venv-crosseef
+.venv-crosseef/bin/python -m pip install -e .
+.venv-crosseef/bin/python -m pip install -r uni_robot_agent/integrations/crosseef/native/requirements.txt
+.venv-crosseef/bin/uni-robot-agent setup --integration crosseef \
+  --runtime-python "$PWD/.venv-crosseef/bin/python" \
   --cache-dir "$PWD/.runtime-cache"
 ```
 
-该步骤检查并记录已有环境，不自动安装原生依赖或下载场景资产。后续启动使用相同的缓存目录。主环境不必安装 SAPIEN。
+Run `setup` again when migrating from the external checkout: the deployment
+recipe changed, so previous cached registrations are not reused. Omit
+`--native-root` to select the bundle. Do not copy another computer's runtime
+cache or virtual environment; recreate them with the commands above.
+
+The main Agent environment may remain separate and does not require SAPIEN.
+Use the same `--cache-dir` for setup and deployment. SAPIEN requires working
+GPU/Vulkan access even without a visible window.
+
+To validate the snapshot and load all four environments with RGB/depth capture:
+
+```bash
+.venv-crosseef/bin/python scripts/validation/crosseef_bundle.py --render
+```
 
 ## 分别启动仿真与 Agent
 

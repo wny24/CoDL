@@ -26,10 +26,8 @@ def task_name(value: str) -> str:
     raise ValueError(f'Unknown Cross-EEF task {value!r}; choose {", ".join(TASKS)}')
 
 
-def native_root(path) -> Path:
-    if path is None:
-        raise ValueError('Cross-EEF requires --native-root pointing to the existing crosseef-merged checkout')
-    root = Path(path).expanduser().resolve(strict=True)
+def native_root(path=None) -> Path:
+    root = (Path(path).expanduser() if path is not None else Path(__file__).parent / 'native').resolve(strict=True)
     required = ['src/cross_eef_sim/envs/base.py',
                 'assets/robots/xarm7_g2_gripper/xarm7_with_gripper.urdf']
     required += [f'src/cross_eef_sim/envs/tasks/{item[1]}.py' for item in TASKS.values()]

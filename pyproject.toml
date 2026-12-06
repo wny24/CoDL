@@ -85,7 +85,7 @@ namespaces = false
 "uni_robot_agent.resources" = ["prompts/**/*.md", "prompts/robodojo/task_requirements.json", "prompts/robodojo/instruction_supplements.json", "skills/**/*.md"]
 "uni_robot_agent.integrations.robolab" = ["SOURCE.md"]
 "uni_robot_agent.integrations.piper_x" = ["templates/*.json", "SOURCE.md", "README.md"]
-"uni_robot_agent.integrations.crosseef" = ["deployment.toml", "SOURCE.md"]
+"uni_robot_agent.integrations.crosseef" = ["deployment.toml", "SOURCE.md", "native/**/*"]
 "uni_robot_agent.integrations.dexjoco" = ["deployment.toml", "SOURCE.md"]
 "uni_robot_agent.integrations.behavior" = ["deployment.toml", "SOURCE.md"]
 "uni_robot_agent.integrations.isaaclab_arena" = ["deployment.toml", "SOURCE.md"]
@@ -104,6 +104,7 @@ namespaces = false
 "uni_robot_agent.services.perception" = ["recipes/*.toml"]
 
 [tool.setuptools.exclude-package-data]
+"uni_robot_agent.integrations.crosseef" = ["**/__pycache__/*", "**/*.pyc", "**/*.pyo"]
 "uni_robot_agent.integrations.arx_one" = [
     "deploy/configs/calibration/*/**", "body/drivers/*/sdk/**", "body/drivers/can/**",
     "body/drivers/third_party/**", "body/drivers/arx_x5/models/arx_x5_2025/meshes/**",

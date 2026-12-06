@@ -13,7 +13,7 @@ def validate(args):
     if getattr(args, 'runtime_profile', None):
         raise ValueError('Cross-EEF has one runtime; omit --runtime-profile')
     if args.command == 'setup' and not args.runtime_python:
-        raise ValueError('Prepare a SAPIEN interpreter, then adopt it using --runtime-python and --native-root')
+        raise ValueError('Prepare a SAPIEN interpreter, then adopt it using --runtime-python')
     if args.command != 'setup':
         task_name(args.task or '')
     if args.runtime_python:
@@ -26,7 +26,8 @@ def validate(args):
 
 
 def external_data(args):
-    return {'native_root': str(native_root(args.native_root))}
+    root = native_root(args.native_root)
+    return {'native_root': str(root) if args.native_root is not None else None}
 
 
 def verify(runtime):

@@ -1,0 +1,218 @@
+<mujoco model="random_bottle">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  
+  <asset>
+    <!-- Mesh files for cap and base -->
+    <!-- Scale: mesh is in meters, scale=1.0 means 1:1 mapping -->
+    <!-- Note: If mesh appears too small, increase scale (e.g., scale="2.0 2.0 2.0" to double size) -->
+    <mesh name="cap_mesh" file="meshes/cap.obj" scale="1.5 1.5 1.5"/>
+    <mesh name="base_mesh" file="meshes/bottle.obj" scale="1.5 1.5 1.5"/>
+    
+    <!-- Materials -->
+    <material name="white" rgba="0.9 0.9 0.9 1"/>
+    <material name="red" rgba="0.9 0.3 0.3 1"/>
+    <material name="gray" rgba="0.5 0.5 0.5 1"/>
+    <material name="blue" rgba="0.0 0.0 0.9 1"/>
+    <material name="green" rgba="0.0 0.9 0.0 1"/>
+  </asset>
+  
+  <worldbody>
+    <body>
+      <!-- Main object body - required by robosuite MujocoXMLObject -->
+      <body name="object" pos="0 0 0">
+        <!-- Base link (link2) - bottle body -->
+        <!-- Note: Bottle can move slightly but is constrained to prevent tipping -->
+        <body name="link2" pos="0 0 0">
+          <!-- Anchor point for soft constraint (simulating hand holding the bottle) - visually hidden -->
+          <site name="anchor" pos="0 0 0" size="0.003" rgba="0.5 0.5 0.5 0" type="sphere"/>
+      <!-- Visual and collision geometry for base -->
+      <geom name="base_geom" type="mesh" mesh="base_mesh" 
+            group="0"
+            mass="0.160312" 
+            material="red"
+            rgba="0.9 0.3 0.3 1"
+            friction="1.5" 
+            solimp="0.9 0.95 0.001" 
+            solref="0.02 1"/>
+      
+      <!-- Inertial properties for base -->
+      <inertial pos="0 0 -0.00" 
+                mass="0.160312"
+                diaginertia="0.000282 0.000282 0.000329"/>
+      
+      <!-- Brake joint (prismatic) -->
+      <body name="brake" pos="0 0 0.0784">
+        <geom name="brake_geom" type="box" size="0.015 0.015 0.00375" 
+              group="0"
+              rgba="0 0 0 0"
+              friction="1.5"
+              solimp="0.9 0.95 0.001" 
+              solref="0.02 1"/>
+        <inertial pos="0 0 0" 
+                  mass="0.016875"
+                  diaginertia="0.000911 0.000911 0.000911"/>
+        <joint name="brake_joint" type="slide" axis="0 0 1" 
+              range="-0.03 0.03" limited="true" damping="0.0" frictionloss="0.0"/>
+      </body>
+      
+      <!-- Main bottle cap joint (revolute) -->
+      <!-- Connection site for linking cap and base (for lateral force transmission) - visually hidden -->
+      <site name="base_connection_site" pos="0 0 0.06947" 
+            size="0.003" rgba="0.8 0.8 0.0 0" type="sphere"/>
+      
+      <body name="link1" pos="0 0 0.06947">
+        <!-- Connection site on cap (for linking with base) - visually hidden -->
+        <site name="cap_connection_site" pos="0 0 0" 
+              size="0.003" rgba="0.8 0.8 0.0 0" type="sphere"/>
+        <!-- Visual and collision geometry for cap -->
+        <geom name="cap_geom" type="mesh" mesh="cap_mesh" 
+              group="0"
+              mass="0.019524422948220398" 
+              material="white"
+              rgba="0.9 0.9 0.9 1"
+              friction="1.5" 
+              solimp="0.9 0.95 0.001" 
+              solref="0.02 1"/>
+        
+        <!-- Inertial properties for cap -->
+        <inertial pos="0 0 0" 
+                  mass="0.019524422948220398"
+                  diaginertia="0.0000436 0.0000436 0.0000764"/>
+        
+        <!-- Main rotation joint (b_joint) - for twisting -->
+        <joint name="b_joint" type="hinge" axis="0 0 1" 
+              damping="0.2" frictionloss="0.05" 
+              limited="true" range="0 12.5664"/>
+        
+        <!-- Sliding joint for upward movement when twisting -->
+        <joint name="cap_slide" type="slide" axis="0 0 1" 
+              limited="true" range="0 0.015" 
+              damping="0.8" frictionloss="1.5"/>
+        
+        <!-- Hint marker (fixed to cap) - visually hidden -->
+        <body name="hint" pos="0 0.015 0.045">
+          <geom name="hint_geom" type="box" size="0.00375 0.00375 0.0525" 
+                group="0"
+                rgba="0 0 0 0"
+                contype="0" conaffinity="0"
+                mass="0.0003375"/>
+          <!-- Let MuJoCo auto-compute inertia from geometry, or use corrected values -->
+          <!-- For a box with size 0.00375 x 0.00375 x 0.0525 and mass 0.0003375:
+               Ixx = Iyy = (1/12) * m * (h^2 + d^2) = (1/12) * 0.0003375 * (0.0075^2 + 0.105^2) ≈ 2.07e-7
+               Izz = (1/12) * m * (w^2 + h^2) = (1/12) * 0.0003375 * (0.0075^2 + 0.0075^2) ≈ 2.12e-9
+               To satisfy A+B>=C, we need Ixx + Iyy >= Izz, which is satisfied -->
+          <inertial pos="0 0 -0.00" 
+                    mass="0.0003375"
+                    diaginertia="2.07e-7 2.07e-7 2.12e-9"/>
+        </body>
+        
+        <!-- Cap markers (l10-l13, l10b-l13b) - visually hidden -->
+        <site name="l10" pos="0.0 0.048156 0.009429" 
+              size="0.0075" rgba="0.9 0.0 0.0 0" type="sphere"/>
+        <site name="l11" pos="0.034051 0.034051 0.009429" 
+              size="0.0075" rgba="0.9 0.0 0.0 0" type="sphere"/>
+        <site name="l12" pos="0.048156 1.29e-9 0.009429" 
+              size="0.0075" rgba="0.9 0.0 0.0 0" type="sphere"/>
+        <site name="l13" pos="0.034051 -0.034051 0.009429" 
+              size="0.0075" rgba="0.9 0.0 0.0 0" type="sphere"/>
+        <site name="l10b" pos="2.58e-9 -0.048156 0.009429" 
+              size="0.0075" rgba="0.9 0.0 0.0 0" type="sphere"/>
+        <site name="l11b" pos="-0.034051 -0.034051 0.009429" 
+              size="0.0075" rgba="0.9 0.0 0.0 0" type="sphere"/>
+        <site name="l12b" pos="-0.048156 -3.87e-9 0.009429" 
+              size="0.0075" rgba="0.9 0.0 0.0 0" type="sphere"/>
+        <site name="l13b" pos="-0.034051 0.034051 0.009429" 
+              size="0.0075" rgba="0.9 0.0 0.0 0" type="sphere"/>
+      </body>
+      
+      <!-- Base markers (l20-l27, l30-l37) - visually hidden -->
+      <site name="l20" pos="0.0 0.064066 0.028183" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l21" pos="0.045302 0.045302 0.028183" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l22" pos="0.064066 1.72e-9 0.028183" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l23" pos="0.045302 -0.045302 0.028183" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l24" pos="3.43e-9 -0.064066 0.028183" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l25" pos="-0.045302 -0.045302 0.028183" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l26" pos="-0.064066 -5.15e-9 0.028183" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l27" pos="-0.045302 0.045302 0.028183" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l30" pos="0.0 0.064066 -0.009394" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l31" pos="0.045302 0.045302 -0.009394" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l32" pos="0.064066 1.72e-9 -0.009394" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l33" pos="0.045302 -0.045302 -0.009394" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l34" pos="3.43e-9 -0.064066 -0.009394" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l35" pos="-0.045302 -0.045302 -0.009394" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l36" pos="-0.064066 -5.15e-9 -0.009394" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+      <site name="l37" pos="-0.045302 0.045302 -0.009394" 
+            size="0.0075" rgba="0.0 0.9 0.0 0" type="sphere"/>
+        </body>
+      </body>
+      <!-- Sites for robosuite placement sampler - must be in worldbody/body/ (parent of object body) -->
+      <site rgba="0 0 0 0" size="0.0075" pos="0 0 -0.0375" name="bottom_site"/>
+      <site rgba="0 0 0 0" size="0.0075" pos="0 0 0.075" name="top_site"/>
+      <site rgba="0 0 0 0" size="0.0075" pos="0.075 0 0" name="horizontal_radius_site"/>
+    </body>
+  </worldbody>
+  
+  <actuator>
+    <!-- Actuator for brake joint (if needed for control) -->
+    <motor name="brake_motor" joint="brake_joint" gear="1" ctrllimited="true" ctrlrange="-1 1"/>
+    <!-- Actuator for bottle cap rotation joint -->
+    <motor name="b_joint_motor" joint="b_joint" gear="1" ctrllimited="false"/>
+  </actuator>
+  
+  <sensor>
+    <!-- Joint position sensors -->
+    <jointpos name="brake_joint_pos" joint="brake_joint"/>
+    <jointpos name="b_joint_pos" joint="b_joint"/>
+    <jointpos name="cap_slide_pos" joint="cap_slide"/>
+    <!-- Joint velocity sensors -->
+    <jointvel name="brake_joint_vel" joint="brake_joint"/>
+    <jointvel name="b_joint_vel" joint="b_joint"/>
+    <jointvel name="cap_slide_vel" joint="cap_slide"/>
+  </sensor>
+  
+  <!-- Equality constraints -->
+  <!-- Screw motion coupling: rotation and sliding -->
+  <equality>
+    <joint name="cap_screw" joint1="b_joint" joint2="cap_slide"
+           polycoef="0 0.0011937 0 0 0"/>
+    
+    <!-- Soft weld constraint: simulates hand holding the bottle -->
+    <!-- Allows small movements and tilting but prevents large displacement and tipping -->
+    <!-- solimp: soft constraint parameters (dmin, dmax, width, midpoint, power) -->
+    <!-- solref: constraint solver parameters (timeconst, dampratio) -->
+    <!-- Larger timeconst = softer constraint, allows more movement -->
+    <!-- Larger dampratio = more damping, smoother response -->
+    <weld name="bottle_soft_hold" body1="world" body2="link2" 
+          relpose="0 0 0 1 0 0 0"
+          solimp="0.9 0.95 0.001"
+          solref="0.1 0.8"/>
+    
+    <!-- Soft weld constraint: connects cap and base for force transmission -->
+    <!-- This creates a connection in the vertical direction between cap and base -->
+    <!-- Lateral forces on cap will be transmitted to base, allowing the bottle to tip -->
+    <!-- The constraint is very soft to allow: -->
+    <!-- - Rotation around Z-axis (for twisting the cap) -->
+    <!-- - Sliding along Z-axis (for unscrewing) -->
+    <!-- But maintains connection for force transmission in X and Y directions -->
+    <!-- solref="0.2 0.8": soft constraint (0.2 = large timeconst = more flexible) -->
+    <weld name="cap_base_connection" body1="link2" body2="link1"
+          relpose="0 0 0.06947 1 0 0 0"
+          solimp="0.9 0.95 0.001"
+          solref="0.2 0.8"/>
+  </equality>
+</mujoco>

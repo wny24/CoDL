@@ -1,7 +1,7 @@
 include README.md CHANGELOG.md CONTRIBUTING.md AGENTS.md CLAUDE.md pyrightconfig.json
 recursive-include docs *.md
 recursive-include .github/workflows *.yml
-recursive-include assets *.md *.png *.html *.pdf *.sh *.txt
+recursive-include assets *.md *.png *.html *.pdf *.sh *.txt *.urdf
 recursive-include scripts *.sh *.py *.json *.md *.txt *.toml
 recursive-exclude * __pycache__ *.py[cod]
 prune uni_robot_agent/integrations/robodojo/resources
@@ -11,6 +11,8 @@ prune tests
 
 
 recursive-include uni_robot_agent/integrations *.toml
+recursive-include uni_robot_agent/integrations/crosseef/native *
+recursive-exclude uni_robot_agent/integrations/crosseef/native __pycache__ *.py[cod]
 recursive-include uni_robot_agent/integrations/piper_x *.md *.json
 recursive-include uni_robot_agent/integrations/arx_one *.md *.json *.sh *.txt *.urdf *.toml *.yaml *.cpp *.hpp *.h *.msg *.srv package.xml SHA256SUMS LICENSE NOTICE
 prune uni_robot_agent/integrations/arx_one/deploy/configs/calibration

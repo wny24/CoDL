@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mujoco model="cabinet">
+  <!-- <asset>
+		<material name="MatRedWood" specular="0.9" shininess="0.9" rgba="0.9 0.2 0.2 1.0" />
+		<material name="MatLightWood" specular="0.9" shininess="0.9" rgba="0.2 0.9 0.9 1.0" />
+  </asset> -->
+  <worldbody>
+      <body>
+        <body name="object" pos="0.24 0 0">
+          <!-- Drawer base -->
+          <body name="base" pos="0 0 0" quat="1 0 0 0">
+            <geom rgba="0.588 0.157 0.106 1.0" pos="-0.192 0 0.112" size="0.008 0.144 0.112" group="0" type="box" mass="0.0256"/>
+            <geom rgba="0.588 0.157 0.106 1.0" pos="0.192 0 0.112" size="0.008 0.144 0.112" group="0" type="box" mass="0.0256"/>
+            <geom rgba="0.588 0.157 0.106 1.0" pos="0 0.136 0.104" size="0.184 0.008 0.104" group="0" type="box" mass="0.0256"/>
+            <geom rgba="0.588 0.157 0.106 1.0" pos="0 0 0.016" size="0.184 0.144 0.008" group="0" type="box" mass="0.0256"/>
+            <geom rgba="0.588 0.157 0.106 1.0" pos="0 0 0.216" size="0.184 0.144 0.008" group="0" type="box" mass="0.0256"/>
+            <geom rgba="0.588 0.157 0.106 1.0" pos="-0.176 -0.136 0.112" size="0.008 0.008 0.112" group="0" type="box" mass="0.0256"/>
+            <geom rgba="0.588 0.157 0.106 1.0" pos="0.176 -0.136 0.112" size="0.008 0.008 0.112" group="0" type="box" mass="0.0256"/>
+
+            <!-- Drawer -->
+            <body name="drawer_link" pos="0 -0.008 0.112">
+              <joint type="slide" range="-0.8 0" axis="0 1 0" name="goal_slidey" pos="0 0 0" damping="50.0"/>
+              <geom rgba="0.588 0.157 0.106 1.0" pos="0 -0.128 0.012" size="0.152 0.008 0.08" group="0" type="box" mass="0.02048"/>
+              <geom rgba="0.588 0.157 0.106 1.0" pos="0 0.112 0.008" size="0.176 0.008 0.064" group="0" type="box" mass="0.02048"/>
+              <geom rgba="0.588 0.157 0.106 1.0" pos="-0.144 0 0" size="0.008 0.128 0.064" group="0" type="box" mass="0.02048"/>
+              <geom rgba="0.588 0.157 0.106 1.0" pos="0.144 0 0" size="0.008 0.128 0.064" group="0" type="box" mass="0.02048"/>
+              <geom rgba="0.588 0.157 0.106 1.0" name="drawer_bottom" pos="0 0 -0.072" size="0.152 0.136 0.008" group="0" type="box" mass="0.02048"/>
+
+              <!-- Handles-->
+              <geom material="MatLightWood" euler="1.571 0 0" pos="-0.0933 -0.152 0.024" size="0.008 0.024" group="0" type="capsule" mass="0.03072"/>
+              <geom material="MatLightWood" euler="0 1.57 0" pos="0 -0.176 0.024" size="0.008 0.0933" group="0" type="capsule" mass="0.03072"/>
+              <geom material="MatLightWood" euler="1.57 0 0" pos="0.0933 -0.152 0.024" size="0.008 0.024" group="0" type="capsule" mass="0.03072"/>
+            </body>
+          </body>
+        </body>
+        <site name="bottom_site" pos="0 0 -0.12" rgba="0 0 0 0" size="0.004"/>
+        <site name="top_site" pos="0 0 0.12" rgba="0 0 0 0" size="0.004"/>
+        <site name="horizontal_radius_site" pos="0.24 0 0" rgba="0 0 0 0" size="0.08"/>
+      </body>
+    </worldbody>
+</mujoco>

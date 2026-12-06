@@ -1,0 +1,45 @@
+# Unit box (-0.5 to 0.5) with tiled UVs
+# Placeholders: {uv_top_u} {uv_top_v} {uv_side_u} {uv_side_v}
+# Top/bottom: uv 0..uv_top_u x 0..uv_top_v
+# Sides: uv 0..uv_side_u x 0..uv_side_v
+
+v -0.5 -0.5 -0.5
+v  0.5 -0.5 -0.5
+v  0.5  0.5 -0.5
+v -0.5  0.5 -0.5
+v -0.5 -0.5  0.5
+v  0.5 -0.5  0.5
+v  0.5  0.5  0.5
+v -0.5  0.5  0.5
+
+vt 0 0
+vt {uv_top_u} 0
+vt {uv_top_u} {uv_top_v}
+vt 0 {uv_top_v}
+vt 0 0
+vt {uv_top_u} 0
+vt {uv_top_u} {uv_top_v}
+vt 0 {uv_top_v}
+vt 0 0
+vt {uv_side_u} 0
+vt {uv_side_u} {uv_side_v}
+vt 0 {uv_side_v}
+vt 0 0
+vt {uv_side_u} 0
+vt {uv_side_u} {uv_side_v}
+vt 0 {uv_side_v}
+vt 0 0
+vt {uv_side_u} 0
+vt {uv_side_u} {uv_side_v}
+vt 0 {uv_side_v}
+vt 0 0
+vt {uv_side_u} 0
+vt {uv_side_u} {uv_side_v}
+vt 0 {uv_side_v}
+
+f 5/1 6/2 7/3 8/4
+f 2/5 1/6 4/7 3/8
+f 7/9 8/10 4/11 3/12
+f 6/13 5/14 1/15 2/16
+f 6/17 7/18 3/19 2/20
+f 8/21 5/22 1/23 4/24
