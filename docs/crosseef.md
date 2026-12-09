@@ -35,9 +35,10 @@ uni_robot_agent/integrations/crosseef/native/
 └── SHA256SUMS.json           # Snapshot file hashes
 ```
 
-The older top-level `assets/robots/` copy is not used by this integration.
 Edit the bundled files above to change the simulation. These assets and sources
-are included in both source and wheel distributions.
+are included in both source and wheel distributions. To verify asset checksums or
+sync `native/assets/` with a Hugging Face Hub dataset repository, use
+[`scripts/crosseef_assets.py`](../scripts/crosseef_assets.py).
 
 - 双臂名称为 `left`、`right`；控制点为 `link_tcp`，相对夹爪基座沿局部 +Z 偏移 0.172 m，坐标轴方向相同。
 - `move` 接收世界坐标系的 `[x, y, z, roll, pitch, yaw]`，单位为米和弧度；状态四元数顺序为 `wxyz`。

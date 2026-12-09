@@ -1,25 +1,76 @@
+# CoDL — Agentic Grasp-to-Dexterity
+
+**An Autonomous LLM-Driven Data Engine for Bootstrapping Dexterous Manipulation Policies**
+
+[![Based on uni-robot-agent](https://img.shields.io/badge/derived%20from-Open--RUA%2Funi--robot--agent-62518B?style=for-the-badge&labelColor=242424)](https://github.com/Open-RUA/uni-robot-agent)
+[![License: MIT](https://img.shields.io/badge/license-MIT-386749?style=for-the-badge&labelColor=242424)](LICENSE)
+
+> **Note:** This repository (`CoDL`) is a research fork derived from [`Open-RUA/uni-robot-agent`](https://github.com/Open-RUA/uni-robot-agent). Always install from source (`pip install -e ".[compute]"` / `uv pip install -e ".[compute]"`) — **do not** run `pip install uni-robot-agent`, which installs the upstream PyPI package without CoDL's integrations and research code.
+
+## Overview & Research Roadmap
+
+CoDL investigates how an autonomous LLM agent can govern gripper demonstration collection so that the resulting trajectories are maximally informative for downstream cross-embodiment dexterous manipulation learners.
+
+| Stage | Scope | Status |
+|---|---|---|
+| **Stage 1 — Agentic Gripper Data Collection** | SAPIEN 3 / Cross-EEF bimanual simulation (`CanSortDual`, `LaptopCleanup`, `LiftTray`, `Handover` on dual `xArm7 + G2` grippers); LLM planning, self-verification, failure recovery, and trajectory buffer curation | **In Progress** (4 task scenes & harness integrated; agentic curation loop next) |
+| **Stage 2 — Modular Cross-Embodiment Retargeting** | Black-box retargeting interface mapping collected gripper trajectories to dexterous hand joint targets (e.g., CEI / LAD-style backends) | **Planned** |
+| **Stage 3 — Policy Training as a Data Quality Probe** | Lightweight VLA (fine-tuned SmolVLA) / diffusion policy training, held-out evaluation, closed-loop failure feedback, and ablations | **Planned** |
+
+## Installation (From Source)
+
+Clone this repository and install in editable mode into a Python 3.11+ virtual environment (include `[compute]` for planner geometry utilities):
+
+```bash
+git clone https://github.com/wny24/CoDL.git
+cd CoDL
+pip install -e ".[compute]"  # or: uv pip install -e ".[compute]"
+```
+
+## Quick Start: SAPIEN / Cross-EEF (4 Tasks)
+
+The four bimanual SAPIEN 3 tasks (`CanSortDual`, `LaptopCleanup`, `LiftTray`, `Handover`) are bundled under `uni_robot_agent/integrations/crosseef/native/`.
+
+1. **Prepare the SAPIEN runtime environment** (Linux GPU/Vulkan host, Python 3.11):
+   ```bash
+   python3.11 -m venv .venv-crosseef
+   .venv-crosseef/bin/python -m pip install -e .
+   .venv-crosseef/bin/python -m pip install -r uni_robot_agent/integrations/crosseef/native/requirements.txt
+   .venv-crosseef/bin/uni-robot-agent setup --integration crosseef \
+     --runtime-python "$PWD/.venv-crosseef/bin/python" \
+     --cache-dir "$PWD/.runtime-cache"
+   ```
+2. **Validate the bundled snapshot and rendering**:
+   ```bash
+   .venv-crosseef/bin/python scripts/validation/crosseef_bundle.py --render
+   ```
+3. **Run an episode with live monitoring** (see [docs/crosseef.md](docs/crosseef.md) and [examples/crosseef_direct.sh](examples/crosseef_direct.sh) for full options):
+   ```bash
+   export UNI_ROBOT_AGENT_API_KEY='YOUR_API_KEY'
+   TASK=CanSortDual bash examples/crosseef_direct.sh
+   ```
+
+## Assets, Datasets & Checkpoints Policy
+
+- **Current 4-task baseline assets**: Kept bundled in `uni_robot_agent/integrations/crosseef/native/assets/` and checksum-verified (`SHA256SUMS.json`) for reproducible single-clone setup.
+- **No new large binaries in Git**: Do not commit additional simulation meshes, collected trajectories (`datasets/`, `*.hdf5`), or policy checkpoints (`checkpoints/`, `*.safetensors`, `*.pt`) into Git history. Use Hugging Face Hub via [`scripts/crosseef_assets.py`](scripts/crosseef_assets.py) (`verify` / `upload` / `download`) to manage external asset bundles.
+
+---
+
+## Upstream Harness Reference (`uni-robot-agent`)
+
+CoDL builds on the `uni-robot-agent` harness (Python package name `uni_robot_agent` is preserved to keep syncing with `upstream/main` clean).
+
 <p align="center">
   <a href="assets/brand/uni-robot-agent-cover.png"><img src="assets/brand/uni-robot-agent-cover.png" alt="uni-robot-agent — A unified harness for robot use." width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>uni-robot-agent</strong> is an open-source harness for robot-use agents, with Codex and Claude Code runtimes.
-</p>
-
-<p align="center">
-  <a href="https://pypi.org/project/uni-robot-agent/"><img src="https://img.shields.io/pypi/v/uni-robot-agent?cacheSeconds=300&amp;release=0.2.0&amp;color=62518B&amp;style=for-the-badge&amp;logo=pypi&amp;logoColor=white&amp;labelColor=242424" alt="Latest PyPI version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-386749?style=for-the-badge&amp;labelColor=242424" alt="License: MIT"></a>
-  <a href="https://uni-robot-agent.com/docs"><img src="https://img.shields.io/badge/docs-Read%20guide-295E91?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white&amp;labelColor=242424" alt="Read the documentation"></a>
-  <a href="https://uni-robot-agent.com/"><img src="https://img.shields.io/badge/website-Homepage-98472F?style=for-the-badge&amp;labelColor=242424" alt="Project website"></a>
-</p>
-
-<p align="center">
-  <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="#quick-start"><strong>Harness quick start</strong></a> ·
   <a href="#python-sdk">Python SDK</a> ·
   <a href="#dashboard">Dashboard</a> ·
   <a href="#environments">Environments</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#contributing">Contributing</a> ·
   <a href="#license">License</a> ·
   <a href="#citation">Citation</a>
 </p>
@@ -76,7 +127,7 @@ and [observation settings](https://github.com/Open-RUA/uni-robot-agent/blob/main
 **1. Install and prepare RoboDojo.** Use a Python 3.11 virtual environment on a [Linux GPU host](https://github.com/Open-RUA/uni-robot-agent/blob/main/docs/deployment.md#host-prerequisites-and-runtime-storage).
 
 ```bash
-pip install uni-robot-agent  # or: uv pip install uni-robot-agent
+pip install -e ".[compute]"  # or: uv pip install -e ".[compute]"
 uni-robot-agent setup --integration robodojo
 ```
 

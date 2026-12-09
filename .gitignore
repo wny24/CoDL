@@ -81,3 +81,18 @@ eval_results/
 
 # Local reference material; excluded from the public project
 /archive/
+
+# CoDL local environments, datasets, retargeting artifacts, and checkpoints
+.venv-*/
+.runtime-cache*/
+.uv-cache/
+/datasets/
+/checkpoints/
+*.hdf5
+*.h5
+*.ckpt
+*.safetensors
+*.pt
+*.pth
+*.tar.gz
+*.zip
