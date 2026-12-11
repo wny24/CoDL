@@ -96,3 +96,13 @@ Closing the G2 can take more than one short call. A nonzero opening while closin
 may indicate pending motion or contact; it does not prove a grasp. Check visual
 finger/object alignment, then a small lift with retention evidence. A grasp tool
 returning normally does not certify object attachment or native task success.
+
+## LaptopCleanup and Handover
+
+For LaptopCleanup, close the screen until the lid lies flat. Center the pads low
+on the curved mouse sides to reduce slip, then lift and place it on the lid.
+
+For Handover, keep the carrying gripper firmly closed (`gripper=0`). Confirm
+visually that the can stays between the pads before moving it. At handover,
+secure the receiving grasp before opening the giving gripper. Keep the receiver
+closed through the carry and release (`gripper=1`) inside the target bin.

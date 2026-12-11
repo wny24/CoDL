@@ -47,6 +47,7 @@ AGENT_SDKS = (
 BACKEND_BINARIES = ("opencode", "gemini")
 
 KNOWN_INTEGRATIONS = (
+    "crosseef",
     "robodojo",
     "robouse",
     "robolab",

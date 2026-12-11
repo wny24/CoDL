@@ -2,27 +2,23 @@
 import hashlib
 import os
 from importlib.metadata import version
-import sys
 from pathlib import Path
 from uni_robot_agent.integrations.simulation import server_parser, serve_episode
-from .tasks import TASKS, ROBOT, native_root, task_name
+from .tasks import TASKS, ROBOT, load_native, task_name
 
 
 def prepare(args):
     if os.environ.get('CROSS_EEF_SIM_NO_RENDER', '').lower() in {'1', 'true', 'yes', 'on'}:
         raise ValueError('Cross-EEF agent observations require SAPIEN rendering; unset CROSS_EEF_SIM_NO_RENDER')
     name = task_name(args.task)
-    root = native_root(args.native_root)
-    sys.path.insert(0, str(root / 'src'))
-    import cross_eef_sim
-    if not Path(cross_eef_sim.__file__).resolve().is_relative_to(root):
-        raise ValueError('A different Cross-EEF checkout was imported')
+    root = load_native(args.native_root)
     from cross_eef_sim.envs.factory import EnvironmentFactory
     from .adapter import CrossEefAdapter
     native, module, instruction = TASKS[name]
     env = EnvironmentFactory().create_env(native, robot_combination=ROBOT,
         left_robot_combination=ROBOT, right_robot_combination=ROBOT,
         controller_type='pd', horizon=args.max_steps)
+    recorder = None
     try:
         env.reset(seed=args.seed)
         if os.environ.get('CROSS_EEF_SIM_NO_RENDER', '').lower() in {'1', 'true', 'yes', 'on'}:
@@ -37,9 +33,18 @@ def prepare(args):
             'source_sha256': {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in sources},
             'evaluation_profile': 'crosseef-native-direct-rgbd' if args.depth else 'crosseef-native-direct-rgb',
             'handover_semantics': 'Native BimanualTransport predicate: payload in target bin; transfer contact is not separately graded.' if name == 'Handover' else None}
+        record_path = getattr(args, 'record_hdf5', None)
+        if record_path is None and getattr(args, 'output_dir', None) is not None:
+            record_path = args.output_dir / 'trajectory.hdf5'
+        if record_path is not None and not getattr(args, 'no_record_hdf5', False):
+            from .recorder import TrajectoryRecorder
+            recorder = TrajectoryRecorder(env, record_path, task=name, seed=args.seed,
+                                          mode='direct', record_cameras=True)
         return CrossEefAdapter(env, root=root, instruction=instruction, metadata=metadata,
-            episode_id=args.run_id, depth_enabled=args.depth, cameras=args.cameras)
+            episode_id=args.run_id, depth_enabled=args.depth, cameras=args.cameras, recorder=recorder)
     except BaseException:
+        if recorder is not None:
+            recorder.discard()
         env.scene = None
         raise
 
@@ -48,6 +53,9 @@ def main():
     parser = server_parser(__doc__, 18790)
     parser.add_argument('--max-steps', type=int, default=1200)
     parser.add_argument('--cameras', nargs='+', choices=['front', 'top'], default=['front', 'top'])
+    recording = parser.add_mutually_exclusive_group()
+    recording.add_argument('--record-hdf5', type=Path, help='Defaults to OUTPUT_DIR/trajectory.hdf5')
+    recording.add_argument('--no-record-hdf5', action='store_true')
     args = parser.parse_args()
     if args.max_steps < 1 or args.seed < 0:
         parser.error('Use positive --max-steps and nonnegative --seed')

@@ -1,5 +1,8 @@
 """Native SAPIEN execution and observations for dual xArm7/G2 episodes."""
+from __future__ import annotations
+
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -10,6 +13,54 @@ from uni_robot_agent.services.environment.contracts import (
     RequestRejected, StepReceipt,
 )
 from uni_robot_agent.services.environment.snapshots import CameraFrame, CapturedObservation
+
+
+if TYPE_CHECKING:
+    from .recorder import TrajectoryRecorder
+
+
+DIRECT_JOINT_STEP = 0.12
+
+
+def _wrap_near(joints, reference, lo, hi):
+    """Choose the nearest in-limit equivalent revolute branch, if one exists."""
+    joints, reference, lo, hi = (np.asarray(v, dtype=float) for v in (joints, reference, lo, hi))
+    period = 2 * np.pi
+    first = np.ceil((lo - 1e-5 - joints) / period)
+    last = np.floor((hi + 1e-5 - joints) / period)
+    turns = np.clip(np.rint((reference - joints) / period), first, last)
+    return np.where(first <= last, joints + period * turns, joints)
+
+
+class _IkRejected(ValueError):
+    def __init__(self, reason: str, arm: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+        self.arm = arm
+
+
+def _ik_candidate(name, model, link, target, seed, reference, indices, lo, hi):
+    """Check a Pinocchio solution in the articulation root frame without stepping."""
+    mask = np.zeros(len(seed), dtype=int)
+    mask[indices] = 1
+    try:
+        solution, _, _ = model.compute_inverse_kinematics(
+            link, target, seed, mask, 1e-4, 200, .1, 1e-6)
+    except RuntimeError as exc:
+        raise _IkRejected('ik_failed', name, f'{name} native IK failed: {exc}') from exc
+    if not np.all(np.isfinite(solution)):
+        raise _IkRejected('ik_failed', name, f'{name} IK returned non-finite joints')
+    model.compute_forward_kinematics(solution)
+    actual = model.get_link_pose(link)
+    position_error = np.linalg.norm(actual.p - target.p)
+    rotation_error = 2 * np.arccos(np.clip(abs(np.dot(actual.q, target.q)), 0, 1))
+    if not (position_error <= .003 and rotation_error <= .03):
+        raise _IkRejected('ik_failed', name, f'{name} IK errors: {position_error:.4f} m, '
+                          f'{rotation_error:.3f} rad. Use a closer waypoint.')
+    joints = _wrap_near(np.asarray(solution)[indices], reference[indices], lo, hi)
+    if np.any(joints < lo - 1e-5) or np.any(joints > hi + 1e-5):
+        raise _IkRejected('ik_candidate_rejected', name, f'{name} IK exceeds joint limits')
+    return np.clip(joints, lo, hi)
 
 
 def camera_pose(eye, target):
@@ -25,7 +76,9 @@ def camera_pose(eye, target):
 
 class CrossEefAdapter:
     def __init__(self, env, *, root, instruction, metadata, episode_id,
-                 depth_enabled=False, cameras=('front', 'top')):
+                 depth_enabled=False, cameras=('front', 'top'), recorder: TrajectoryRecorder | None = None):
+        self.recorder = recorder
+        self._last_action = None
         self.env, self.instruction, self.metadata = env, instruction, metadata
         self.episode_id, self.depth_enabled = episode_id, depth_enabled
         self.steps, self.finished, self.success, self.closed = 0, False, False, False
@@ -69,6 +122,8 @@ class CrossEefAdapter:
             control_frequency_hz=env.control_freq, max_episode_steps=env.horizon,
             observation_interval_steps=1, metadata={
                 'observation_source': 'native_sapien',
+                'motion_profiles': {'precision': {'max_step_m': .025, 'position_tolerance_m': .015,
+                                                  'orientation_tolerance_rad': .05}},
                 'normalized_opening_tolerance': .05,
                 'control_constraints': 'World-frame absolute link_tcp poses; native IK and PD control. Both arms use xarm7_g2_gripper. No collision-free planning guarantee.',
                 'evaluation_protocol': 'single_task'})
@@ -108,47 +163,45 @@ class CrossEefAdapter:
         for command in commands:
             if not isinstance(command, PoseCommand) or command.solver != 'native' or set(command.arms) != set(self.agents):
                 raise RequestRejected('Supply native-solver commands for left and right arms')
-            for name, arm in command.arms.items():
-                if isinstance(arm, JointTarget):
-                    lo, hi = self.bounds[name]
-                    if len(arm.joints) != 7 or np.any(np.asarray(arm.joints) < lo[:7]) or np.any(np.asarray(arm.joints) > hi[:7]):
-                        raise RequestRejected('Held arm requires seven in-bounds joint positions')
+            for arm in command.arms.values():
+                if isinstance(arm, JointTarget) and len(arm.joints) != 7:
+                    raise RequestRejected('Held arm requires seven joint positions')
 
     def _solve(self, name, command):
         import sapien
         agent, indices = self.agents[name], self.indices[name]
         q0 = np.asarray(agent.robot.get_qpos(), dtype=float)
+        lo, hi = self.bounds[name]
         if isinstance(command, JointTarget):
             joints = np.asarray(command.joints)
         else:
             target = agent.robot.get_root_pose().inv() * sapien.Pose(command.pose.position, command.pose.quaternion)
-            mask = np.zeros(len(q0), dtype=int)
-            mask[indices[:7]] = 1
-            model = self.models[name]
-            solution, _, _ = model.compute_inverse_kinematics(
-                self.links[name], target, q0, mask, 1e-4, 200, .1, 1e-6)
-            model.compute_forward_kinematics(solution)
-            actual = model.get_link_pose(self.links[name])
-            position_error = np.linalg.norm(actual.p - target.p)
-            rotation_error = 2 * np.arccos(np.clip(abs(np.dot(actual.q, target.q)), 0, 1))
-            if not np.all(np.isfinite(solution)) or position_error > .003 or rotation_error > .03:
-                raise RequestRejected(f'{name} target is unreachable by native IK; use a closer waypoint')
-            joints = np.asarray(solution)[indices[:7]]
-        lo, hi = self.bounds[name]
+            joints = _ik_candidate(name, self.models[name], self.links[name], target, q0, q0,
+                                   indices[:7], lo[:7], hi[:7])
         if np.any(joints < lo[:7] - 1e-5) or np.any(joints > hi[:7] + 1e-5):
-            raise RequestRejected(f'{name} target exceeds arm joint limits')
+            raise _IkRejected('ik_candidate_rejected', name, f'{name} target exceeds arm joint limits')
         # Bound per-tick drive changes; shared tools use measured feedback to converge.
-        joints = np.clip(joints, q0[indices[:7]] - .12, q0[indices[:7]] + .12)
+        joints = np.clip(joints, q0[indices[:7]] - DIRECT_JOINT_STEP, q0[indices[:7]] + DIRECT_JOINT_STEP)
+        if self._last_action is not None:
+            previous = self._last_action[:7] if name == 'left' else self._last_action[8:15]
+            joints = np.clip(joints, previous - DIRECT_JOINT_STEP, previous + DIRECT_JOINT_STEP)
         physical = np.r_[np.clip(joints, lo[:7], hi[:7]), lo[-1] + command.gripper * (hi[-1] - lo[-1])]
         return agent.policy_action_from_physical(physical)
 
     def step_pose(self, command):
         self.validate_commands([command], 'pose')
-        if self.closed or self.read_state().ended:
+        state = self.read_state()
+        if self.closed or state.ended:
             raise RequestRejected('Episode has ended')
         # Solve both before mutating native state; rejected commands never advance physics.
-        action = np.concatenate([self._solve(name, command.arms[name]) for name in self.agents])
-        _, _, terminated, truncated, _ = self.env.step(action)
+        try:
+            action = np.concatenate([self._solve(name, command.arms[name]) for name in self.agents])
+        except _IkRejected as exc:
+            return StepReceipt(accepted=False, state=state, execution_outcome='none',
+                diagnostics={'reason': exc.reason, 'arm': exc.arm, 'solver': 'native', 'message': str(exc)})
+        step = self.env.step if self.recorder is None else self.recorder.step
+        _, _, terminated, truncated, _ = step(action)
+        self._last_action = action
         self.steps += 1
         self.success = bool(terminated)
         self.finished = bool(truncated)
@@ -192,6 +245,8 @@ class CrossEefAdapter:
 
     def finish(self, reason, status=None):
         if self.outcome is None:
+            if self.recorder is not None:
+                self.recorder.save()
             self.finished = True
             self.outcome = {'task_success': self.success, 'reason': reason, 'native_steps': self.steps,
                 'benchmark': 'crosseef', 'task_id': self.metadata['task_id'], 'evaluation_protocol': 'single_task'}
@@ -199,6 +254,8 @@ class CrossEefAdapter:
 
     def close(self):
         if not self.closed:
+            if self.recorder is not None:
+                self.recorder.close()
             self.closed = True
             for camera in self.cameras.values():
                 self.env.scene.remove_camera(camera)
