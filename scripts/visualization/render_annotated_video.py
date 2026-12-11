@@ -1404,7 +1404,7 @@ class AnnotatedRenderer:
                 bx0 = bx1 - 90
                 d.rounded_rectangle((bx0, y0 + 19, bx1, y0 + 25), radius=3, fill=TRACK)
                 d.rounded_rectangle((bx0, y0 + 19, bx0 + max(6, 90 * min(1, frac)), y0 + 25), radius=3, fill=self.accent)
-                draw_pill(d, bx0 - 10, y0 + 11, 22, f"EXECUTING  {event['step_start']}→{event['step_end']}",
+                draw_pill(d, bx0 - 10, y0 + 11, 22, f"EXECUTING  {event['step_start']}..{event['step_end']}",
                           badge_font, self.accent, lerp(self.accent, PANEL, 0.86), border=lerp(self.accent, PANEL, 0.5),
                           pad=10, icon="play", align="right")
             else:

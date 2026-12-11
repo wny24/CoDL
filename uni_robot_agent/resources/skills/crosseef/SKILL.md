@@ -97,6 +97,20 @@ may indicate pending motion or contact; it does not prove a grasp. Check visual
 finger/object alignment, then a small lift with retention evidence. A grasp tool
 returning normally does not certify object attachment or native task success.
 
+### Measured G2 pad geometry & contact preload
+- `link_tcp` is at gripper-base `+Z = 0.172 m`, whereas the finger pad centers sit
+  around `base +Z = 0.130–0.143 m` (~`0.034 m` behind `link_tcp`). Position `link_tcp`
+  about `3–3.5 cm` past the object center along the approach `+Z` axis so the pads
+  straddle the object rather than the fingertips grazing it.
+- Fully open (`opening = 1.0`), the G2 tip-to-tip gap is ~`92 mm`. If an object is
+  wider than `~90 mm` (for example a wide curved mouse), do not repeatedly fail a
+  single-jaw pinch across its widest span: either cradle/lift it bimanually between
+  both grippers, tip it onto its thinner side, or grasp a narrower section.
+- For rigid ~`50 mm` cylinders (cans), commanding `gripper = 0.0` directly can
+  over-compress and eject the cylinder sideways. Pre-close gently (`0.55`), then
+  pinch with light preload (`0.48–0.52`), confirm retention on a small lift, and keep
+  that closed grip continuously during carry/handover until releasing in the target bin.
+
 ## LaptopCleanup and Handover
 
 For LaptopCleanup, close the screen until the lid lies flat. Center the pads low
