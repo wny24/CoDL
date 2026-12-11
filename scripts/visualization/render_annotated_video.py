@@ -99,6 +99,8 @@ CAMERAS = (
 )
 
 DEFAULT_MODEL_LABEL = "GPT-6.2 Astra"
+# Short per-turn freeze: Direct episodes can issue 60+ calls, each of which may hold.
+DIRECT_THINK_HOLD_S = 0.35
 
 
 # ─── Small helpers ───────────────────────────────────────────────────────────
@@ -242,6 +244,13 @@ FONT_CANDIDATES = {
             "NotoSansCJKsc-Regular.otf", "NotoSansSC-Regular.otf", "wqy-microhei.ttc", "msyh.ttc"],
 }
 
+# Private-use code point no text face maps; it renders as the font's .notdef glyph.
+_NOTDEF_PROBE = "\U0010fffd"
+GLYPH_FALLBACKS = {
+    "→": "->", "←": "<-", "≈": "~", "×": "x", "…": "...", "–": "-", "—": "-", "‘": "'", "’": "'",
+    "“": '"', "”": '"', "≤": "<=", "≥": ">=", "±": "+/-", "°": " deg", "•": "-", "·": "|",
+}
+
 _CJK_RE = re.compile(r"[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]")
 
 
@@ -291,6 +300,8 @@ class Fonts:
                     self.faces[kind] = face
                     break
         self._cache: dict[tuple[str, int], Any] = {}
+        self._missing: dict[tuple[int, str], bool] = {}
+        self.substituted = 0
 
     def get(self, kind: str, size: int):
         key = (kind, size)
@@ -315,6 +326,35 @@ class Fonts:
         if "cjk" in self.faces and _CJK_RE.search(text or ""):
             return self.get("cjk", size)
         return self.get(kind, size)
+
+    def _glyph_image(self, font, char: str) -> tuple:
+        box = font.getbbox(char)
+        image = Image.new("L", (max(1, box[2] - box[0] + 2), max(1, box[3] - box[1] + 2)))
+        ImageDraw.Draw(image).text((1 - box[0], 1 - box[1]), char, font=font, fill=255)
+        return box, image.tobytes()
+
+    def missing(self, font, char: str) -> bool:
+        """True when ``font`` would draw ``char`` as its .notdef box."""
+        if ord(char) < 128 or char.isspace():
+            return False
+        key = (id(font), char)
+        if key not in self._missing:
+            notdef = self._glyph_image(font, _NOTDEF_PROBE)
+            self._missing[key] = self._glyph_image(font, char) == notdef
+        return self._missing[key]
+
+    def safe(self, font, text: str) -> str:
+        """Replace glyphs the font lacks with ASCII equivalents so no □ boxes are drawn."""
+        if text.isascii():
+            return text
+        out = []
+        for char in text:
+            if self.missing(font, char):
+                out.append(GLYPH_FALLBACKS.get(char, "?"))
+                self.substituted += 1
+            else:
+                out.append(char)
+        return "".join(out)
 
     def describe(self) -> dict[str, str]:
         return {kind: f"{Path(path).name}#{idx}" for kind, (path, idx) in self.faces.items()}
@@ -711,7 +751,14 @@ class AnnotatedRenderer:
         self.accent = CYAN if self.mode == "direct" else EMERALD
         self.events = episode.events
         self._mask_cache: dict[tuple[int, int], Image.Image] = {}
-        self._thought_cache: dict[int, tuple[list, int, int]] = {}
+        self._thought_cache: dict[tuple[int, bool], tuple[list, int, int]] = {}
+        # Factual traces stand in for encrypted reasoning; label the panel accordingly.
+        sources = {e.get("thought_source") for e in self.events}
+        self.trace_titles = "trace" in sources
+        if self.trace_titles:
+            self.panel_title = "MODEL OUTPUT & TRACE" if "model" in sources else "PLANNER TRACE"
+        else:
+            self.panel_title = "MODEL REASONING"
         self._scroll: float | None = None
         self._success_frame: int | None = None
         self.think_hold_enabled = False
@@ -948,7 +995,7 @@ class AnnotatedRenderer:
             x0, y0, x1, _ = TURN_BOX
             draw_tracked(d, (x0 + 20, y0 + 20), "AGENT TURN", label, MUTED)
             x0, y0, x1, _ = THINK_BOX
-            draw_tracked(d, (x0 + 22, y0 + 22), f"MODEL REASONING · {self.ep.model_label.upper()}", label, self.accent)
+            draw_tracked(d, (x0 + 22, y0 + 22), f"{self.panel_title} · {self.ep.model_label.upper()}", label, self.accent)
             x0, y0, x1, _ = TOOL_BOX
             draw_tracked(d, (x0 + 20, y0 + 22), "TOOL CALL", label, MUTED)
             d.line((x0 + 16, y0 + 172, x1 - 16, y0 + 172), fill=BORDER, width=1)
@@ -1262,35 +1309,69 @@ class AnnotatedRenderer:
                    fill=MUTED if (active or completed) else DIM, anchor="rm")
 
     # ── direct panel ──
-    def _thought_layout(self, index: int, width: int) -> tuple[list[tuple], int, int]:
-        if index in self._thought_cache:
-            return self._thought_cache[index]
-        text = str(self.events[index].get("thought") or "").strip()
+    def _panel_blocks(self, event: dict, pending: bool) -> list[tuple[str, str]]:
+        """Return ``[(kind, text)]``: verbatim model text and/or the factual planner trace."""
+        text = str(event.get("thought") or "").strip()
+        trace = str(event.get("trace") or "").strip()
+        if pending and event.get("trace_command"):
+            # Receipt values are not known until the motion has played.
+            trace = f"{event['trace_command']} → executing…"
+        if event.get("thought_source") == "trace":
+            return [("trace", trace or text)]
+        blocks = [("model", text)] if text else []
+        if trace and trace != text:
+            blocks.append(("trace", trace))
+        return blocks
+
+    def _style_font(self, style: str, text: str):
+        if style == "label":
+            return self.fonts.get("bold", 11)
+        if style == "trace":
+            return self.fonts.get("mono", 13)
+        return self.fonts.for_text("bold" if style == "head" else "sans", 15, text)
+
+    def _thought_layout(self, index: int, width: int, pending: bool = False) -> tuple[list[tuple], int, int]:
+        key = (index, pending)
+        if key in self._thought_cache:
+            return self._thought_cache[key]
         layout: list[tuple] = []  # (y, style, text, indent, start_char)
         y = 0
         chars = 0
-        body_font = self.fonts.for_text("sans", 15, text)
-        head_font = self.fonts.for_text("bold", 15, text)
-        for para in re.split(r"\n+", text):
-            p = para.strip()
-            if not p:
-                continue
-            match = re.fullmatch(r"#*\s*\*\*(.+?)\*\*:?|#+\s+(.+)", p)
-            if match:
-                style, content, indent, font = "head", (match.group(1) or match.group(2)), 0, head_font
-            elif re.match(r"^([-*•]|\d+[.)])\s+", p):
-                style, content, indent, font = "bullet", re.sub(r"^([-*•]|\d+[.)])\s+", "", p), 16, body_font
-            else:
-                style, content, indent, font = "body", p, 0, body_font
-            content = content.replace("**", "").replace("`", "")
-            if layout:
-                y += 6
+
+        def add(style: str, content: str, indent: int, height: int) -> None:
+            nonlocal y, chars
+            font = self._style_font(style, content)
+            content = self.fonts.safe(font, content)
             for k, line in enumerate(wrap_text(font, content, width - indent)):
                 layout.append((y, style if k == 0 or style != "bullet" else "bullet_cont", line, indent, chars))
                 chars += len(line) + 1
-                y += 22
-        self._thought_cache[index] = (layout, y, chars)
-        return self._thought_cache[index]
+                y += height
+
+        for kind, text in self._panel_blocks(self.events[index], pending):
+            if layout:
+                y += 10
+            if self.trace_titles:
+                # Label blocks whenever the episode mixes model text with derived traces.
+                add("label", "PLANNER TRACE" if kind == "trace" else "MODEL OUTPUT", 0, 20)
+            if kind == "trace":
+                add("trace", text, 0, 20)
+                continue
+            for para in re.split(r"\n+", text):
+                p = para.strip()
+                if not p:
+                    continue
+                match = re.fullmatch(r"#*\s*\*\*(.+?)\*\*:?|#+\s+(.+)", p)
+                if match:
+                    style, content, indent = "head", (match.group(1) or match.group(2)), 0
+                elif re.match(r"^([-*•]|\d+[.)])\s+", p):
+                    style, content, indent = "bullet", re.sub(r"^([-*•]|\d+[.)])\s+", "", p), 16
+                else:
+                    style, content, indent = "body", p, 0
+                if layout and layout[-1][1] != "label":
+                    y += 6
+                add(style, content.replace("**", "").replace("`", ""), indent, 22)
+        self._thought_cache[key] = (layout, y, chars)
+        return self._thought_cache[key]
 
     def _call_status(self, event: dict) -> tuple[str, tuple]:
         feedback = event.get("feedback") or {}
@@ -1326,6 +1407,7 @@ class AnnotatedRenderer:
                 d.text((sx, y0 + 51), ellipsize(mf, sig, x1 - sx - 20), font=mf, fill=self.accent, anchor="lm")
             summary = str(event.get("summary") or "")
             sf = f.for_text("sans", 14, summary)
+            summary = f.safe(sf, summary)
             d.text((x0 + 20, y0 + 86), ellipsize(sf, summary, x1 - x0 - 40), font=sf, fill=SOFT, anchor="lm")
         else:
             d.text((x0 + 20, y0 + 50), "Waiting for the first model turn…", font=f.get("bold", 18), fill=DIM, anchor="lm")
@@ -1343,7 +1425,9 @@ class AnnotatedRenderer:
             elif spec.event is None and not self.think_hold_enabled:
                 duration = max(1, event["step_end"] - event["step_start"])
                 reveal = min(1.0, (t - event["step_start"] + 1) / max(1.0, duration * 0.45))
-        layout, total_h, total_chars = self._thought_layout(active, iw) if event is not None else ([], 0, 0)
+        pending = (event is not None and event["step_end"] > event["step_start"] and not spec.final
+                   and t < event["step_end"])
+        layout, total_h, total_chars = self._thought_layout(active, iw, pending) if event is not None else ([], 0, 0)
         if not layout:
             message = "No reasoning text recorded for this call." if event is not None else "Model is reading the scene…"
             sd.text((0, 12), message, font=f.get("sans", 15), fill=DIM, anchor="lm")
@@ -1362,10 +1446,12 @@ class AnnotatedRenderer:
                 yy = y - offset + 11
                 if yy < -22:
                     continue
-                if style == "head":
-                    font, color = f.for_text("bold", 15, text), TEXT
-                else:
-                    font, color = f.for_text("sans", 15, text), SOFT
+                font = self._style_font(style, text)
+                if style == "label":
+                    width = draw_tracked(sd, (indent, yy), text, font, MUTED)
+                    caret = (indent + width + 3, yy)
+                    continue
+                color = TEXT if style in ("head", "trace") else SOFT
                 if style == "bullet":
                     sd.ellipse((4, yy - 2, 8, yy + 2), fill=self.accent)
                 sd.text((indent, yy), text, font=font, fill=color, anchor="lm")
@@ -1379,7 +1465,8 @@ class AnnotatedRenderer:
         img.paste(sub, (inner[0], inner[1]))
         if event is not None and reveal < 1.0:
             dots = int(frame_idx / 5) % 4
-            d.text((x1 - 20, y0 + 22), "thinking" + "." * dots, font=f.get("mono", 11), fill=self.accent, anchor="rm")
+            verb = "tracing" if event.get("thought_source") == "trace" else "thinking"
+            d.text((x1 - 20, y0 + 22), verb + "." * dots, font=f.get("mono", 11), fill=self.accent, anchor="rm")
         elif event is not None and event.get("turn") is not None:
             d.text((x1 - 20, y0 + 22), f"turn #{event.get('turn')}", font=f.get("mono", 11), fill=MUTED, anchor="rm")
 
@@ -1574,7 +1661,7 @@ def render_episode(episode: EpisodeData, output: Path | None, *, fps: float = 20
                    hold_end: float = 1.5, crf: int = 18, preset: str = "medium", quiet: bool = False) -> dict:
     fonts = Fonts()
     if think_hold is None:
-        think_hold = 1.2 if episode.mode == "direct" else 0.0
+        think_hold = DIRECT_THINK_HOLD_S if episode.mode == "direct" else 0.0
     renderer = AnnotatedRenderer(episode, fonts)
     renderer.think_hold_enabled = think_hold > 0
     frames, segments = build_schedule(episode.events, renderer.T, fps, episode.control_freq, speed, think_hold, hold_end)
@@ -1620,6 +1707,7 @@ def render_episode(episode: EpisodeData, output: Path | None, *, fps: float = 20
         "segments": [seg for seg in segments if seg[0] < duration],
         "segment_format": "[t0_s, t1_s, step_start, step_end_exclusive, event_index | -1 play | -2 end hold]",
         "fonts": fonts.describe(),
+        "glyph_substitutions": fonts.substituted,
         "rendered_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     sidecar_path = output.with_suffix(".render.json")
@@ -1886,7 +1974,8 @@ def _direct_fixture(out: Path) -> Path:
          "move", {"arms": {"left": [-0.21, 0.14, 1.03, 3.142, 0.0, 1.571],
                            "right": [0.21, 0.14, 1.03, 3.142, 0.0, -1.571]}, "gripper": "open"},
          receipt(30, 30, True, "pose_reached")),
-        ("Both poses reached within 6 mm. Close both grippers together so the tray does not tilt.",
+        # Encrypted-reasoning turns (e.g. CodingPlan) record no text; the extractor traces them.
+        ("",
          "gripper", {"arms": ["left", "right"], "opening": 0.0}, receipt(42, 12, None, "opening_reached")),
         ("**Synchronized lift**\nLift both arms 12 cm simultaneously; the tray should stay level.",
          "move", {"arms": {"left": [-0.17, 0.14, 1.15], "right": [0.17, 0.14, 1.15]}, "relative": False},
@@ -1894,12 +1983,13 @@ def _direct_fixture(out: Path) -> Path:
         ("The lift stalled at +5 cm: the right arm lagged. Retry the remaining 7 cm with a slower synchronized profile.",
          "move", {"arms": {"left": [-0.17, 0.14, 1.15], "right": [0.17, 0.14, 1.15]}, "speed": 0.5},
          receipt(85, 25, True, "pose_reached")),
-        ("Tray is level at 1.15 m. Verify with a final capture, then finish.",
+        ("",
          "capture_scene", {"cameras": ["base_camera", "left_wrist_camera"]}, receipt(85, 0, None, None)),
     ]
     for turn, (thought, name, args, output) in enumerate(turns, start=1):
         call_id = f"call_{turn:02d}"
-        rows.append(record("ReasoningSummary", text=thought))
+        if thought:
+            rows.append(record("ReasoningSummary", text=thought))
         rows.append(record("ToolCallBatch", batch_id=f"batch_{turn}", tool_names=[name],
                            tool_calls=[{"call_id": call_id, "name": name, "arguments": args}]))
         rows.append(record("ToolCall", call_id=call_id, batch_id=f"batch_{turn}", tool_name=name, arguments=args, turn=turn))
@@ -1976,7 +2066,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preview-frame", type=Path, help="Also save a mid-episode frame as PNG")
     parser.add_argument("--preview-only", action="store_true", help="Only write --preview-frame, no MP4")
     parser.add_argument("--think-hold", type=float, default=None,
-                        help="Seconds to freeze on each new model thought (default 1.2 direct, 0 privileged)")
+                        help=f"Seconds to freeze on each new model thought or trace "
+                             f"(default {DIRECT_THINK_HOLD_S} direct, 0 privileged)")
     parser.add_argument("--hold-end", type=float, default=1.5, help="Seconds to hold the final frame")
     parser.add_argument("--model-label", default=None, help=f"Direct-mode model label (default {DEFAULT_MODEL_LABEL!r})")
     parser.add_argument("--crf", type=int, default=18, help="x264 quality (lower is better, default 18)")

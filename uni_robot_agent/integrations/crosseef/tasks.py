@@ -22,9 +22,10 @@ TASKS = {
     'LiftTray': ('BimanualLiftTray', 'lift_tray',
         'Use both grippers to lift the tray by its handles so its bottom is more than 5 cm above the table.'),
     'Handover': ('BimanualTransport', 'transport',
-        'Transfer the can from the start bin to the target bin. Keep the carrying gripper firmly '
-        'closed (gripper=0) during lift, carry, and handover. Secure the receiving grasp before '
-        'opening the giving gripper. Release the can inside the target bin.'),
+        'Transfer the can from the start bin to the target bin using a handover between the arms. '
+        'For this 50 mm rigid can, avoid slamming gripper=0.0 (which can pop it sideways): pre-close around '
+        '0.55 then pinch gently around 0.50-0.52, keep the grip continuously closed during lift, carry, and '
+        'handover (secure the receiving grasp before opening the giving gripper), and release inside the target bin.'),
 }
 
 

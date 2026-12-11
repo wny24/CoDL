@@ -23,7 +23,7 @@ class HttpTransport:
         self.tracer = tracer or NullTracer()
         self.client = httpx.Client(
             timeout=httpx.Timeout(timeout_s, connect=connect_timeout_s, pool=connect_timeout_s),
-            limits=httpx.Limits(max_connections=max_connections, max_keepalive_connections=max_connections),
+            limits=httpx.Limits(max_connections=max_connections, max_keepalive_connections=0),
             follow_redirects=False, trust_env=trust_env,
         )
 

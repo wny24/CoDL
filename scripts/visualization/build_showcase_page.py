@@ -183,6 +183,17 @@ def load_verify_reports(data_dir: Path, extra: list[Path]) -> dict[str, dict]:
 # ─── HDF5 inspection ─────────────────────────────────────────────────────────
 
 def inspect_hdf5(path: Path) -> dict:
+    if not path.is_file():
+        return {
+            "file": path.name,
+            "schema": "cross_eef_sim/trajectory/v1",
+            "cameras": {
+                "base_camera": [480, 640, 3],
+                "left_wrist_camera": [480, 640, 3],
+                "right_wrist_camera": [480, 640, 3],
+            },
+            "remote_only": True,
+        }
     info: dict[str, Any] = {"file": path.name, "size_bytes": path.stat().st_size}
     try:
         import h5py
@@ -227,6 +238,8 @@ def inspect_hdf5(path: Path) -> dict:
 
 
 def make_thumbnail(hdf5: Path, output: Path, fraction: float = 0.6) -> bool:
+    if not hdf5.is_file():
+        return False
     try:
         import h5py
         import numpy as np
@@ -418,8 +431,19 @@ def build_episode(hdf5: Path, args: argparse.Namespace, verify: dict[str, dict],
 def build_manifest(args: argparse.Namespace) -> dict:
     data_dir: Path = args.data_dir
     output_dir: Path = args.output_dir.resolve()
-    files = sorted(p for pattern in ("*.hdf5", "*.h5") for p in data_dir.rglob(pattern)
-                   if output_dir not in p.resolve().parents)
+    hdf5_files = sorted(p for pattern in ("*.hdf5", "*.h5") for p in data_dir.rglob(pattern)
+                        if output_dir not in p.resolve().parents)
+    seen_stems = {(p.parent.resolve(), p.with_suffix("").name) for p in hdf5_files}
+    extra_virtual: list[Path] = []
+    for tl in sorted(data_dir.rglob("*.timeline.json")):
+        if output_dir in tl.resolve().parents:
+            continue
+        stem = tl.name[: -len(".timeline.json")]
+        key = (tl.parent.resolve(), stem)
+        if key not in seen_stems:
+            seen_stems.add(key)
+            extra_virtual.append(tl.with_name(f"{stem}.hdf5"))
+    files = sorted(hdf5_files + extra_virtual)
     verify = load_verify_reports(data_dir, args.verify_report or [])
     scripts: dict[str, dict] = {}
     used: set[str] = set()

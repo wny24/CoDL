@@ -20,6 +20,12 @@ motions) become zero-length events at the current step. Missing or sparse
 fields degrade gracefully: without any step counters, events are distributed
 over the episode by wall-clock timestamps.
 
+Each event's ``thought`` keeps recorded ``ReasoningSummary``/``AssistantText``
+verbatim (``thought_source: "model"``). Providers such as CodingPlan encrypt
+reasoning, so most calls record none; those events instead carry a factual
+planner trace built only from the call arguments and receipt
+(``thought_source: "trace"``). ``trace`` is always present on tool calls.
+
 Example::
 
     python scripts/visualization/extract_direct_timeline.py \\
@@ -289,6 +295,8 @@ class StreamParser:
             if self.after_result or self.turn == 0:
                 self.turn += 1
                 self.after_result = False
+                # A turn without new model text must not inherit an earlier turn's text.
+                self.turn_thought = ""
             key = ids[0] if ids else f"anonymous_{self._order}"
             thought = "\n\n".join(self.pending) if self.pending else self.turn_thought
             if self.pending:
@@ -347,10 +355,15 @@ class StreamParser:
                         self._register([spec.get("call_id"), spec.get("id")], spec.get("name", ""),
                                        spec.get("arguments"), timestamp, batch_id=record.get("exchange_id", ""))
             elif activity in ("tool_started", "tool_completed", "tool_failed"):
-                ids = [record.get("item_id"), record.get("transport_call_id")]
-                if any(ids):
-                    names = record.get("tool_names") or [""]
-                    self._register(ids, names[0] if names else "", None, timestamp)
+                # AgentActivity emits an opaque item_id (exec-...) before ToolCall carries
+                # the canonical call_id (mcp_...); only alias to an already-registered call
+                # so we never create duplicate phantom events.
+                tcid = record.get("transport_call_id")
+                item_id = record.get("item_id")
+                if tcid and str(tcid) in self.alias and item_id:
+                    key = self.alias[str(tcid)]
+                    self.alias[str(item_id)] = key
+                    self.calls[key].ids.add(str(item_id))
         elif kind == "ToolCallBatch":
             for spec in record.get("tool_calls") or []:
                 if isinstance(spec, dict):
@@ -394,11 +407,17 @@ class StreamParser:
 
 # ─── Timeline assembly ───────────────────────────────────────────────────────
 
+def _dict_field(output: Any, key: str) -> dict:
+    """``output[key]`` as a dict, also when the receipt wraps its payload (e.g. under ``data``)."""
+    value = parse_maybe_json(find_key(output, key, depth=2))
+    return value if isinstance(value, dict) else {}
+
+
 def receipt_feedback(output: Any) -> dict[str, Any]:
     output = parse_maybe_json(output)
     feedback: dict[str, Any] = {}
-    state = output.get("state") if isinstance(output, dict) and isinstance(output.get("state"), dict) else {}
-    fb = output.get("feedback") if isinstance(output, dict) and isinstance(output.get("feedback"), dict) else {}
+    state = _dict_field(output, "state")
+    fb = _dict_field(output, "feedback")
     native = as_int(state.get("native_steps"))
     if native is None:
         native = as_int(find_key(output, "native_steps"))
@@ -419,8 +438,9 @@ def receipt_feedback(output: Any) -> dict[str, Any]:
         for arm, values in arms.items():
             if isinstance(values, dict):
                 per_arm[str(arm)] = {k: round_floats(values[k]) for k in
-                                     ("pose_reached", "position_error_m", "orientation_error_rad", "opening_status",
-                                      "actual_opening_m") if values.get(k) is not None}
+                                     ("pose_reached", "position_error_m", "orientation_error_rad",
+                                      "position_tolerance_m", "opening_reached", "opening_status",
+                                      "target_opening_m", "actual_opening_m") if values.get(k) is not None}
         if per_arm:
             feedback["arms"] = per_arm
     if isinstance(output, str) and output.strip():
@@ -469,6 +489,269 @@ def telemetry_of(feedback: dict[str, Any]) -> dict[str, Any]:
         if values.get("position_error_m") is not None:
             telemetry[f"{arm}_pos_err_m"] = values["position_error_m"]
     return telemetry
+
+
+# ─── Factual planner traces ──────────────────────────────────────────────────
+# Some providers (e.g. CodingPlan) encrypt reasoning, so most calls carry no model
+# text. A trace restates only recorded call arguments and receipt values; it never
+# infers intent or outcomes the receipt does not report.
+
+ROBOT_LABELS = {"crosseef": ("xArm7 + G2", "G2 gripper")}
+SKILL_TOOLS = {"list_skills", "read_skill", "read_robot_resource", "robot_reference"}
+GRIPPER_TOOLS = {"grasp", "release", "gripper"}
+
+
+def _num(value: Any, digits: int = 3) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return f"{value:.{digits}f}"
+
+
+def _xyz(value: Any) -> str | None:
+    value = parse_maybe_json(value)
+    if not isinstance(value, list | tuple) or len(value) < 3:
+        return None
+    parts = [_num(v) for v in value[:3]]
+    return f"[{', '.join(parts)}]" if all(p is not None for p in parts) else None
+
+
+def _xyz_list(points: Any, limit: int = 4) -> str:
+    points = points if isinstance(points, list) else []
+    texts = [t for t in (_xyz(p) for p in points[:limit]) if t]
+    more = len(points) - limit if len(points) > limit else 0
+    return "; ".join(texts) + (f" (+{more} more)" if more else "")
+
+
+def _arm(name: Any) -> str:
+    return str(name or "").removesuffix("_arm")
+
+
+def _cameras_phrase(names: Any) -> str:
+    names = [str(n).removesuffix("_camera") for n in names] if isinstance(names, list) else []
+    if not names:
+        return "scene cameras"
+    joined = " & ".join(names) if len(names) == 2 else ", ".join(names)
+    return f"{joined} camera" + ("s" if len(names) > 1 else "")
+
+
+def _targets(args: Any) -> list[dict]:
+    """Per-arm targets from the current ``targets`` schema or older ``arms``/``arm`` forms."""
+    if not isinstance(args, dict):
+        return []
+    targets = parse_maybe_json(args.get("targets"))
+    if isinstance(targets, list):
+        return [t for t in targets if isinstance(t, dict)]
+    arms = parse_maybe_json(args.get("arms"))
+    if isinstance(arms, dict):
+        return [{"arm": k, "pose": v} for k, v in arms.items()]
+    if isinstance(arms, list):
+        return [{"arm": a} for a in arms if isinstance(a, str)]
+    if isinstance(args.get("arm"), str):
+        return [{"arm": args["arm"], "pose": args.get("pose")}]
+    return []
+
+
+def _outcome(feedback: dict[str, Any]) -> str | None:
+    stop = feedback.get("stop_reason")
+    if feedback.get("pose_reached") is True and stop in (None, "pose_reached"):
+        return "pose_reached"
+    if stop:
+        return str(stop)
+    if feedback.get("pose_reached") is False:
+        return "pose_missed"
+    return None
+
+
+def _per_arm(feedback: dict[str, Any], key: str, digits: int, unit: str) -> str | None:
+    values = [(arm, _num(v.get(key), digits)) for arm, v in (feedback.get("arms") or {}).items()]
+    values = [(_arm(arm), text) for arm, text in values if text is not None]
+    if not values:
+        return None
+    if len(values) == 1:
+        return f"{values[0][1]}{unit}"
+    return "/".join(f"{arm}={text}" for arm, text in values) + unit
+
+
+def _get(output: Any, key: str) -> Any:
+    return parse_maybe_json(find_key(output, key, depth=2))
+
+
+def _trace_capture(args: dict, output: Any) -> str:
+    cameras = _get(output, "image_cameras") or _get(output, "cameras") or args.get("cameras")
+    snapshot = _get(output, "snapshot_id")
+    head = f"Inspecting {_cameras_phrase(cameras)}"
+    if snapshot:
+        head += f" (snapshot {str(snapshot)[:8]})"
+    state = _dict_field(output, "state")
+    arms = state.get("arms") if isinstance(state.get("arms"), dict) else {}
+    measured = []
+    for name, arm in arms.items():
+        if not isinstance(arm, dict):
+            continue
+        cp = arm.get("control_pose")
+        pos = cp.get("position") if isinstance(cp, dict) else cp
+        part = f"{_arm(name)} TCP {_xyz(pos) or '?'}"
+        gap = _num((arm.get("metadata") or {}).get("gripper_opening_m"))
+        if gap is not None:
+            part += f" gap {gap} m"
+        elif (grip := _num(arm.get("gripper"), 2)) is not None:
+            part += f" grip={grip}"
+        measured.append(part)
+    if measured:
+        return f"{head}; measured {', '.join(measured)}."
+    steps = as_int(state.get("native_steps"))
+    return f"{head}" + (f"; state at step {steps}." if steps is not None else ".")
+
+
+def _trace_locate(args: dict, output: Any) -> str:
+    method = args.get("method") or _get(output, "method")
+    # Triangulation names its cameras per observation, not as a single camera.
+    camera = args.get("camera") or (_get(output, "camera") if method != "triangulate" else None)
+    geometry = _dict_field(output, "geometry")
+    where = f" in {camera}" if camera else ""
+    if method == "pixels":
+        count = len(args.get("points") or _get(output, "input_pixels") or [])
+        valid = as_int(geometry.get("valid_count"))
+        text = f"Projecting {count} image pixel{'s' if count != 1 else ''}{where} via calibrated RGB-D → 3D world coords"
+        if valid is not None and valid != count:
+            text += f" ({valid}/{count} with valid depth)"
+        coords = _xyz_list(geometry.get("points_xyz"))
+        return f"{text}: {coords}." if coords else f"{text}."
+    if method == "segment":
+        query = f"'{args['prompt']}'" if args.get("prompt") else f"point {compact_json(args.get('point'), 40)}"
+        text = f"Segmenting {query}{where}"
+        if _get(output, "found") is False:
+            return f"{text} → not found ({_get(output, 'reason') or 'no match'})."
+        details = [f"score={s}" for s in [_num(_get(output, "score"), 2)] if s]
+        if (median := _xyz(geometry.get("median_xyz"))):
+            details.append(f"median xyz {median}")
+        if _get(output, "geometry_valid") is False:
+            details.append("geometry flagged invalid")
+        return f"{text} → {', '.join(details)}." if details else f"{text}."
+    if method == "triangulate":
+        batch = _get(output, "points")
+        if isinstance(batch, list):
+            coords = _xyz_list([(p.get("geometry") or {}).get("point_xyz") for p in batch if isinstance(p, dict)])
+            text = f"Triangulating {len(batch)} multi-view correspondence{'s' if len(batch) != 1 else ''}"
+        else:
+            observations = args.get("observations") or _get(output, "observations") or []
+            cams = [o.get("camera") for o in observations if isinstance(o, dict)]
+            coords = _xyz(geometry.get("point_xyz")) or ""
+            text = f"Triangulating 1 point across {_cameras_phrase(cams)}"
+        if _get(output, "table_plane") is not None:
+            text += " and fitting the table plane"
+        return f"{text} → 3D world coords: {coords}." if coords else f"{text}."
+    return f"Localizing with method={method or '?'}{where}."
+
+
+def _trace_move(args: Any, feedback: dict[str, Any]) -> str:
+    args = args if isinstance(args, dict) else {}
+    goals = []
+    for target in _targets(args):
+        xyz = _xyz(target.get("pose") or target.get("position"))
+        name = _arm(target.get("arm"))
+        goal = f"{name + ' ' if name else ''}TCP to {xyz}" if xyz else f"{name or 'arm'} TCP"
+        opening = _num(target.get("gripper_opening_m"))
+        if opening is not None:
+            goal += f" with gripper {opening} m"
+        elif (grip := _num(target.get("gripper"), 2)) is not None:
+            goal += f" (grip={grip})"
+        goals.append(goal)
+    options = []
+    if args.get("profile") or "targets" in args:
+        options.append(f"profile={args.get('profile') or 'standard'}")
+    tolerance = _num(args.get("position_tolerance_m")) or next(
+        (_num(v.get("position_tolerance_m")) for v in (feedback.get("arms") or {}).values()
+         if v.get("position_tolerance_m") is not None), None)
+    if tolerance:
+        options.append(f"tol={tolerance}m")
+    text = "Commanding " + (" and ".join(goals) if goals else "arm motion")
+    if options:
+        text += f" ({', '.join(options)})"
+    results = [r for r in [_outcome(feedback)] if r]
+    if (error := _per_arm(feedback, "position_error_m", 4, "m")):
+        results.append(f"pos_err={error}")
+    if feedback.get("executed_native_steps") is not None:
+        results.append(f"{feedback['executed_native_steps']} steps")
+    return f"{text} → {', '.join(results)}." if results else f"{text}."
+
+
+def _trace_gripper(name: str, args: Any, feedback: dict[str, Any], gripper_label: str) -> str:
+    names = [_arm(t.get("arm")) for t in _targets(args)] or [_arm(a) for a in (feedback.get("arms") or {})]
+    who = " + ".join(n for n in names if n)
+    plural = "s" if len(names) > 1 else ""
+    text = f"Adjusting {who + ' ' if who else ''}{gripper_label} opening{plural} ({name})"
+    arms = feedback.get("arms") or {}
+    parts = []
+    for arm, values in arms.items():
+        items = []
+        if (target := _num(values.get("target_opening_m"))) is not None:
+            items.append(f"target={target} m")
+        if (actual := _num(values.get("actual_opening_m"))) is not None:
+            items.append(f"measured={actual} m")
+        status = values.get("opening_status")
+        if status:
+            items.append(f"opening {status}")
+        elif values.get("opening_reached") is not None:
+            items.append("opening reached" if values["opening_reached"] else "opening missed")
+        if items:
+            parts.append((f"{_arm(arm)}: " if len(arms) > 1 else "") + ", ".join(items))
+    if not parts and isinstance(args, dict):
+        requested = [_num(t.get("opening_m")) for t in _targets(args)]
+        requested = [r for r in requested if r is not None]
+        if requested:
+            parts.append("target=" + "/".join(requested) + " m")
+    stop = feedback.get("stop_reason")
+    if stop and not any(str(stop) in p for p in parts):
+        parts.append(str(stop))
+    if feedback.get("executed_native_steps") is not None:
+        parts.append(f"{feedback['executed_native_steps']} steps")
+    return f"{text} → {'; '.join(parts)}." if parts else f"{text}."
+
+
+def _trace_skill(name: str, args: dict, output: Any, robot: str | None) -> str:
+    purpose = f" for {robot} frame & control conventions" if robot else ""
+    if name == "list_skills":
+        entries = _get(output, "entries")
+        count = f" ({len(entries)} skill files)" if isinstance(entries, list) else ""
+        return f"Consulting the skill index{count}{purpose}."
+    target = args.get("path") or args.get("name") or args.get("resource") or _get(output, "path")
+    label = f"skill {target}" if name == "read_skill" and target else (str(target) if target else "robot resources")
+    return f"Consulting {label}{purpose}."
+
+
+def planner_trace(call: Call, feedback: dict[str, Any], *, robot: str | None = None,
+                  gripper_label: str = "gripper", final_message: str | None = None) -> str:
+    """One factual sentence restating a call's arguments and receipt."""
+    name = call.name or "tool"
+    args = call.args if isinstance(call.args, dict) else {}
+    output = parse_maybe_json(call.output)
+    if name == "capture_scene":
+        text = _trace_capture(args, output)
+    elif name == "locate":
+        text = _trace_locate(args, output)
+    elif name == "move":
+        text = _trace_move(args, feedback)
+    elif name in GRIPPER_TOOLS:
+        text = _trace_gripper(name, args, feedback, gripper_label)
+    elif name in SKILL_TOOLS:
+        text = _trace_skill(name, args, output, robot)
+    elif name == "hold":
+        steps = feedback.get("executed_native_steps", args.get("steps"))
+        text = f"Holding all arms in place for {steps} steps." if steps is not None else "Holding all arms in place."
+    elif name == "view_env_state":
+        text = f"Reviewing recorded env state (step {args.get('step', -1)})."
+    elif name == "finish":
+        summary = str(args.get("summary") or final_message or "").strip()
+        status = f"status={args['status']}" if args.get("status") else ""
+        text = "Completing episode" + (f" ({status})" if status else "") + (f": {summary}" if summary else ".")
+    else:
+        outcome = _outcome(feedback)
+        text = f"Calling {signature(name, call.args)}" + (f" → {outcome}." if outcome else ".")
+    error = feedback.get("error") or call.error or (feedback.get("text") if call.success is False else None)
+    if error:
+        text = f"{text.rstrip('.')} → rejected: {str(error)[:160]}."
+    return text
 
 
 def assign_steps(calls: list[Call], total_steps: int | None) -> tuple[list[tuple[int, int]], int, str]:
@@ -594,12 +877,16 @@ def extract_timeline(run_dir: Path, *, hdf5: Path | None = None, metadata: Path 
     if not total_steps:
         total_steps = max([end for _, end in ranges] + [max_native, 1])
 
+    integration = str(result.get("integration") or parser.session.get("integration") or "")
+    robot, gripper_label = ROBOT_LABELS.get(integration, (None, "gripper"))
     events: list[dict] = []
     for index, (call, (start, end)) in enumerate(zip(calls, ranges)):
         feedback = receipt_feedback(call.output)
         if call.error and "error" not in feedback:
             feedback["error"] = call.error[:300]
         turn = call.turn or 0
+        trace = planner_trace(call, feedback, robot=robot, gripper_label=gripper_label,
+                              final_message=result.get("agent_message"))
         events.append({
             "step_start": start,
             "step_end": end,
@@ -607,7 +894,12 @@ def extract_timeline(run_dir: Path, *, hdf5: Path | None = None, metadata: Path 
             "kind": "tool_call",
             "line_no": None,
             "code": signature(call.name, call.args),
-            "thought": call.thought,
+            # Recorded model text stays verbatim; the factual trace fills encrypted-CoT gaps.
+            "thought": call.thought or trace,
+            "thought_source": "model" if call.thought else "trace",
+            "trace": trace,
+            # The command half, shown while the motion plays before its receipt is known.
+            "trace_command": trace.split(" → ", 1)[0].rstrip("."),
             "tool_name": call.name or "tool",
             "tool_args": compact_json(call.args if call.args is not None else {}),
             "summary": summarize(call, feedback, end - start),
@@ -624,7 +916,7 @@ def extract_timeline(run_dir: Path, *, hdf5: Path | None = None, metadata: Path 
         events.append({
             "step_start": total_steps, "step_end": total_steps, "stage": f"turn_{final_turn:02d}",
             "kind": "agent_thought", "line_no": None, "code": "", "thought": "\n\n".join(parser.final_thoughts),
-            "tool_name": None, "tool_args": "", "summary": "Final agent message", "telemetry": {},
+            "thought_source": "model", "tool_name": None, "tool_args": "", "summary": "Final agent message", "telemetry": {},
             "turn": final_turn,
         })
 
@@ -657,6 +949,7 @@ def extract_timeline(run_dir: Path, *, hdf5: Path | None = None, metadata: Path 
             "records": records,
             "tool_calls": len(calls),
             "thoughts": parser.thought_count,
+            "traced_calls": sum(1 for e in events if e.get("thought_source") == "trace"),
             "step_source": step_source,
             "max_native_steps": max_native,
             "errors": parser.errors[:20],
@@ -694,7 +987,7 @@ def main(argv: list[str] | None = None) -> int:
     write_timeline(timeline, output)
     source = timeline["source"]
     print(f"[extract] wrote {output}: {len(timeline['events'])} events, {source['tool_calls']} tool calls, "
-          f"{source['thoughts']} thoughts, total_steps={timeline['total_steps']} (steps from {source['step_source']})")
+          f"{source['thoughts']} thoughts, {source['traced_calls']} traced calls, total_steps={timeline['total_steps']} (steps from {source['step_source']})")
     return 0
 
 
