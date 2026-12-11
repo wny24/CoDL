@@ -667,8 +667,8 @@ select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border
 .card{background:var(--bg);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;cursor:pointer;transition:border-color .15s;display:flex;flex-direction:column}
 .card:hover{border-color:var(--line2)}
 .card:hover .tn{color:var(--green)}
-.thumb{position:relative;aspect-ratio:16/10;background:var(--bg3);overflow:hidden;border-bottom:1px solid var(--line)}
-.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb{position:relative;aspect-ratio:928/692;background:#0E1117;overflow:hidden;border-bottom:1px solid var(--line)}
+.thumb img{position:absolute;left:-0.8621%;top:-10.4046%;width:172.4138%;height:130.0578%;max-width:none;object-fit:fill;display:block}
 .thumb .ov{position:absolute;inset:auto 10px 10px 10px;display:flex;justify-content:space-between;align-items:flex-end;gap:8px}
 .thumb .play{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:opacity .15s;background:rgba(16,24,20,.16)}
 .card:hover .thumb .play,.card:focus-visible .thumb .play{opacity:1}
@@ -694,14 +694,17 @@ select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border
 .iconbtn{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 10px;cursor:pointer;font-size:12.5px;color:var(--soft);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .iconbtn:hover{border-color:var(--line2);color:var(--ink)}
 .iconbtn.on{background:var(--mint);border-color:var(--mintline);color:var(--green2)}
-.th-main{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:16px}
+.th-main{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(420px,.95fr);gap:16px}
 .stage{background:var(--bg);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
-.videos{display:grid;grid-template-columns:1fr;gap:2px;background:var(--frame)}
+.videos{display:grid;grid-template-columns:1fr;gap:2px;background:#0E1117}
 .videos.compare{grid-template-columns:1fr 1fr}
-.vbox{position:relative;background:var(--frame);aspect-ratio:16/9}
-.vbox video,.vbox img{display:block;width:100%;height:100%;background:var(--frame);object-fit:contain}
+.vbox{position:relative;background:#0E1117;aspect-ratio:928/692;overflow:hidden}
+.vbox video{position:absolute;left:-0.8621%;top:-10.4046%;width:172.4138%;height:130.0578%;max-width:none;object-fit:fill;background:#0E1117;display:block}
+.vbox img{display:block;width:100%;height:100%;background:#0E1117;object-fit:contain}
+.videos.full-mp4 .vbox{aspect-ratio:16/9}
+.videos.full-mp4 .vbox video{position:static;left:auto;top:auto;width:100%;height:100%;object-fit:contain}
 .vbox .novideo img{position:absolute;inset:0;opacity:.4}
-.vbox .tag{position:absolute;left:10px;top:10px;display:inline-flex;align-items:center;gap:6px;font:500 11px/1 var(--mono);letter-spacing:.04em;padding:5px 8px;border-radius:5px;background:rgba(16,24,20,.78);color:#E7EFEA}
+.vbox .tag{position:absolute;left:10px;top:10px;z-index:2;display:inline-flex;align-items:center;gap:6px;font:500 11px/1 var(--mono);letter-spacing:.04em;padding:5px 8px;border-radius:5px;background:rgba(16,24,20,.78);color:#E7EFEA}
 .videos:not(.compare) .vbox.has-video .tag{display:none}
 .vbox .tag:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--tag,#A7F3D0)}
 .vbox .novideo{position:absolute;inset:0;display:grid;place-items:center;color:#A9B8AF;font:13px var(--mono);text-align:center;padding:20px}
@@ -734,7 +737,7 @@ select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border
 .kv{font:12px var(--mono);background:var(--bg2);border:1px solid var(--line);border-radius:5px;padding:2px 7px;color:var(--muted)}
 .kv b{color:var(--ink);font-weight:600}
 /* light code pane */
-.code{font:12.5px/1.75 var(--mono);max-height:440px;overflow:auto;padding:6px 0;background:var(--bg2);color:var(--ink)}
+.code{font:12.5px/1.75 var(--mono);max-height:510px;overflow:auto;padding:6px 0;background:var(--bg2);color:var(--ink)}
 .code .ln{display:flex;white-space:pre;padding-right:16px;min-width:max-content}
 .code .ln .no{width:50px;flex:none;text-align:right;padding-right:14px;color:#A3B3A9;user-select:none}
 .code .ln .tx{flex:1}
@@ -754,7 +757,7 @@ select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border
 .call .ak{color:var(--teal)}
 .fb{display:flex;gap:6px;flex-wrap:wrap;margin:0 14px 12px}
 .fb:empty{display:none}
-.th-lower{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:16px;margin-top:16px}
+.th-lower{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(420px,.95fr);gap:16px;margin-top:16px}
 .events{max-height:440px;overflow-y:auto;overflow-x:hidden}
 .ev{display:grid;grid-template-columns:92px minmax(0,1fr);gap:12px;padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .12s}
 .ev>div{min-width:0}
@@ -838,9 +841,10 @@ footer code{font-family:var(--mono);color:var(--muted)}
     <div class="th-head">
       <h3 id="thTitle"></h3><span id="thBadges" class="badges"></span>
       <span class="sp"></span>
-      <label class="cmp" id="cmpWrap">Compare with
+      <label class="cmp" id="cmpWrap">Compare
         <select id="cmpSel"></select></label>
       <button class="iconbtn" id="cmpBtn">⇆ Side-by-side</button>
+      <button class="iconbtn" id="fullBtn" title="Toggle standalone full 16:9 annotated MP4 frame">Full MP4</button>
       <a class="iconbtn" id="dlBtn" download>↓ MP4</a>
       <button class="iconbtn" id="closeBtn">✕ Close</button>
     </div>
@@ -1232,6 +1236,10 @@ function setCompare(on) {
 }
 $("cmpBtn").onclick = () => setCompare(!P.compare);
 $("cmpSel").onchange = ev => { P.partner = BY_ID[ev.target.value]; if (P.compare) setCompare(true); };
+$("fullBtn").onclick = () => {
+  const on = $("videos").classList.toggle("full-mp4");
+  $("fullBtn").classList.toggle("on", on);
+};
 $("closeBtn").onclick = closeTheater;
 $("theater").addEventListener("click", ev => { if (ev.target === $("theater")) closeTheater(); });
 const fps = () => (P.ep && P.ep.render && P.ep.render.fps) || 20;
