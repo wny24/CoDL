@@ -219,6 +219,7 @@ class CodexAgent(CodexConfig):
             env["UNI_ROBOT_AGENT_CODEX_KEY"] = self._api_key
 
         codex_config = openai_codex.CodexConfig(
+            codex_bin=os.environ.get("UNI_ROBOT_AGENT_CODEX_BIN") or None,
             config_overrides=tuple(config_overrides),
             cwd=code_policy.cwd if code_policy else self._cwd,
             env=env,
