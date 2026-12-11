@@ -8,7 +8,8 @@ Scans ``--data-dir`` for ``<stem>.hdf5`` episodes with their sibling
 
 * ``index.html`` - inline CSS + vanilla JS, no CDN dependencies; the manifest is
   embedded so the page also works from ``file://``.
-* ``manifest.json`` - the same data for other tools.
+* ``manifest.json`` - the same data for other tools, including a
+  ``verify_summary`` over every loaded replay-verification entry.
 * ``media/`` - copied (or linked) videos, posters and thumbnails.
 
 Serve it with ``python3 -m http.server -d <output-dir>``.
@@ -34,6 +35,8 @@ from pathlib import Path
 from typing import Any
 
 TASKS = ["CanSortDual", "Handover", "LaptopCleanup", "LiftTray"]
+TASK_SUBTITLES = {"CanSortDual": "双罐颜色分拣", "Handover": "双臂空中交接",
+                  "LaptopCleanup": "合盖放鼠标", "LiftTray": "双臂抬托盘"}
 DEFAULT_MODEL_LABEL = "GPT-6.2 Astra"
 DEFAULT_TITLE = "CoDL — Agentic & Privileged SAPIEN Trajectory Showcase"
 RENDERER = Path(__file__).resolve().parent / "render_annotated_video.py"
@@ -154,15 +157,20 @@ def _parse_verify_entry(entry: dict, source: Path) -> tuple[str | None, dict]:
     errors = [as_float(v) for k, v in entry.items()
               if "qpos" in k.lower() and any(s in k.lower() for s in ("err", "diff", "dev"))]
     errors = [e for e in errors if e is not None]
+    joint_error = as_float(entry.get("max_joint_replay_error_rad"))
     if not errors:
-        errors = [as_float(entry.get(k)) for k in ("max_abs_error", "max_error", "max_err", "max_abs_err")]
+        errors = [as_float(entry.get(k)) for k in ("max_joint_replay_error_rad", "max_abs_error", "max_error",
+                                                   "max_err", "max_abs_err")]
         errors = [e for e in errors if e is not None]
     numeric = {k: v for k, v in entry.items() if isinstance(v, int | float) and not isinstance(v, bool)}
     flags = {k: v for k, v in entry.items() if isinstance(v, bool)}
     return (file_stem(name) if name else None), {
         "verified": verified,
+        # Derived from the report path/stem only; the raw path is not published.
+        "mode": "direct" if name and "direct" in name.lower() else "privileged",
         "status": status if isinstance(status, str) else None,
         "max_qpos_err": max(errors) if errors else None,
+        "max_joint_err_rad": joint_error,
         "fields": dict(list(numeric.items())[:12]),
         "flags": dict(list(flags.items())[:8]),
         "report": source.name,
@@ -178,6 +186,23 @@ def load_verify_reports(data_dir: Path, extra: list[Path]) -> dict[str, dict]:
             if stem:
                 reports[stem] = parsed
     return reports
+
+
+def summarize_verify(verify: dict[str, dict]) -> dict:
+    """Count every loaded report entry, including HDF5s that have no showcase video."""
+    entries = list(verify.values())
+    passed = [e for e in entries if e.get("verified") is True]
+    errors = [e["max_joint_err_rad"] for e in passed if e.get("max_joint_err_rad") is not None]
+    return {
+        "total_entries": len(entries),
+        "total_verified": len(passed),
+        "privileged_total": sum(1 for e in entries if e.get("mode") != "direct"),
+        "privileged_verified": sum(1 for e in passed if e.get("mode") != "direct"),
+        "direct_total": sum(1 for e in entries if e.get("mode") == "direct"),
+        "direct_verified": sum(1 for e in passed if e.get("mode") == "direct"),
+        "max_joint_error_rad": max(errors) if errors else None,
+        "reports": sorted({e["report"] for e in entries if e.get("report")}),
+    }
 
 
 # ─── HDF5 inspection ─────────────────────────────────────────────────────────
@@ -337,7 +362,7 @@ def compact_event(event: dict) -> dict:
         "feedback": {str(k): v for k, v in feedback.items() if k != "arms" and
                      (isinstance(v, str | int | float | bool) or v is None)},
     }
-    for key in ("turn", "call_success", "call_index"):
+    for key in ("turn", "call_success", "call_index", "thought_source"):
         if event.get(key) is not None:
             out[key] = event[key]
     return {k: v for k, v in out.items() if v not in (None, "", {}) or k in ("step_start", "step_end")}
@@ -461,8 +486,10 @@ def build_manifest(args: argparse.Namespace) -> dict:
         "title": args.title,
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
         "tasks": TASKS,
+        "task_subtitles": TASK_SUBTITLES,
         "model_label": args.model_label,
         "verify_reports": sorted({e["verify"]["report"] for e in episodes if e.get("verify")}),
+        "verify_summary": summarize_verify(verify),
         "scripts": scripts,
         "episodes": episodes,
     }
@@ -507,7 +534,11 @@ def main(argv: list[str] | None = None) -> int:
     episodes = manifest["episodes"]
     with_video = sum(1 for e in episodes if e.get("video"))
     verified = sum(1 for e in episodes if (e.get("verify") or {}).get("verified") is True)
+    summary = manifest["verify_summary"]
     print(f"[showcase] wrote {page}: {len(episodes)} episodes, {with_video} with video, {verified} replay-verified")
+    print(f"[showcase] verify reports: {summary['total_verified']}/{summary['total_entries']} verified "
+          f"(privileged {summary['privileged_verified']}/{summary['privileged_total']}, "
+          f"direct {summary['direct_verified']}/{summary['direct_total']})")
     print(f"[showcase] serve with: python3 -m http.server -d {args.output_dir} 8000")
     return 0
 
@@ -519,233 +550,277 @@ PAGE_TEMPLATE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
 <title>__TITLE__</title>
 <style>
 :root{
-  --bg:#0E1117;--bg2:#11151D;--panel:#151922;--panel2:#1A1F2A;--panel3:#202634;--border:#242B38;--border2:#2F3748;
-  --text:#E6EAF2;--soft:#C4CBD8;--muted:#8B94A5;--dim:#5C6576;
-  --cyan:#38BDF8;--emerald:#34D399;--green:#22C55E;--amber:#FBBF24;--red:#F87171;--violet:#A78BFA;
-  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --mono:"SF Mono",ui-monospace,Menlo,Monaco,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;
-  --r:14px;
+  --bg:#FFFFFF;--bg2:#F6F9F7;--bg3:#EFF5F1;--line:#E1EAE4;--line2:#CEDCD4;
+  --ink:#111C16;--soft:#2E3C34;--muted:#52645A;--dim:#7A8D82;
+  --green:#15803D;--green2:#166534;--mint:#ECFDF5;--mint2:#DCFCE7;--mintline:#BBF7D0;
+  --teal:#0F766E;--teal-bg:#F0FDFA;--tealline:#CCFBF1;
+  --rose:#9F1239;--rose-bg:#FFF1F2;--roseline:#FECDD3;--stone:#64748B;--stone-bg:#F1F5F9;--stoneline:#E2E8F0;
+  --frame:#101814;
+  --sans:-apple-system,BlinkMacSystemFont,"Inter","SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Monaco,Consolas,"Liberation Mono",monospace;
+  --r:10px;
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
-a{color:var(--cyan);text-decoration:none}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--sans);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+a{color:var(--green);text-decoration:none}
 button{font:inherit;color:inherit}
-.wrap{max-width:1360px;margin:0 auto;padding:0 28px}
+:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.wrap{max-width:1280px;margin:0 auto;padding:0 32px}
 .mono{font-family:var(--mono)}
 .muted{color:var(--muted)}
 .dim{color:var(--dim)}
+.zh{color:var(--muted);font-weight:400}
+section,.filters{scroll-margin-top:56px}
 /* top bar */
-.topbar{position:sticky;top:0;z-index:30;background:rgba(14,17,23,.84);backdrop-filter:saturate(1.4) blur(12px);-webkit-backdrop-filter:saturate(1.4) blur(12px);border-bottom:1px solid var(--border)}
-.topbar .wrap{display:flex;align-items:center;gap:22px;height:58px}
-.brand{font-weight:750;letter-spacing:.02em;display:flex;align-items:center;gap:10px}
-.brand .logo{width:26px;height:26px;border-radius:8px;background:conic-gradient(from 200deg,var(--cyan),var(--emerald),var(--violet),var(--cyan));box-shadow:0 0 24px rgba(56,189,248,.35)}
-.topbar nav{display:flex;gap:18px;margin-left:auto}
+.topbar{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.topbar .wrap{display:flex;align-items:center;gap:20px;height:56px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:-.01em}
+.brand .mark{width:10px;height:10px;border-radius:2px;background:var(--green)}
+.brand .sub{font-weight:400;color:var(--muted);font-size:14px}
+.topbar nav{display:flex;gap:22px;margin-left:auto}
 .topbar nav a{color:var(--muted);font-size:14px}
-.topbar nav a:hover{color:var(--text)}
+.topbar nav a:hover{color:var(--ink)}
 /* hero */
-.hero{position:relative;padding:72px 0 36px;overflow:hidden}
-.hero:before{content:"";position:absolute;inset:0;background:
-  radial-gradient(900px 380px at 12% -10%,rgba(56,189,248,.16),transparent 60%),
-  radial-gradient(700px 340px at 92% 0%,rgba(52,211,153,.12),transparent 60%),
-  linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px) 0 0/44px 44px,
-  linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px) 0 0/44px 44px;
-  mask-image:linear-gradient(#000 55%,transparent);-webkit-mask-image:linear-gradient(#000 55%,transparent);pointer-events:none}
-.eyebrow{font:600 12px/1 var(--mono);letter-spacing:.16em;color:var(--cyan);text-transform:uppercase}
-.hero h1{font-size:clamp(30px,4.2vw,54px);line-height:1.06;letter-spacing:-.025em;margin:16px 0 16px;max-width:1040px;font-weight:780}
-.hero h1 .grad{background:linear-gradient(90deg,var(--cyan),var(--emerald));-webkit-background-clip:text;background-clip:text;color:transparent}
-.hero p.lead{max-width:860px;color:var(--soft);font-size:17px;margin:0}
-.hero .wrap{position:relative}
-/* metrics */
-.metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;margin-top:34px}
-.metric{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--border);border-radius:var(--r);padding:16px 18px}
-.metric .k{font:600 11px/1 var(--mono);letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
-.metric .v{font:700 30px/1.1 var(--mono);margin-top:10px;letter-spacing:-.02em}
-.metric .s{color:var(--muted);font-size:13px;margin-top:6px}
-.metric .v.ok{color:var(--green)}
-.badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-.badge{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border2);background:var(--panel3);border-radius:999px;padding:3px 10px;font:600 11.5px/1.4 var(--mono);color:var(--soft);white-space:nowrap}
-.badge.ok{color:var(--green);border-color:rgba(34,197,94,.4);background:rgba(34,197,94,.1)}
-.badge.bad{color:var(--red);border-color:rgba(248,113,113,.4);background:rgba(248,113,113,.1)}
-.badge.warn{color:var(--amber);border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.08)}
-.badge.direct{color:var(--cyan);border-color:rgba(56,189,248,.4);background:rgba(56,189,248,.1)}
-.badge.privileged{color:var(--emerald);border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.1)}
-.badge.off{color:var(--dim)}
-.dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.hero{padding:64px 0 12px}
+.eyebrow{font:500 12px/1 var(--mono);letter-spacing:.08em;color:var(--green);text-transform:uppercase}
+.hero h1{font-size:clamp(28px,3.6vw,44px);line-height:1.12;letter-spacing:-.022em;margin:14px 0;max-width:980px;font-weight:700}
+.hero h1 .accent{color:var(--green)}
+.lead{max-width:820px;color:var(--soft);font-size:16.5px;margin:0}
+.lead-zh{max-width:820px;color:var(--muted);font-size:14.5px;margin:8px 0 0}
+/* KPI strip: 1px gaps over the line color draw the hairline dividers */
+.kpis{display:flex;flex-wrap:wrap;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;margin-top:36px}
+.kpi{flex:1 1 200px;background:var(--bg);padding:18px 20px 16px;min-width:0}
+.kpi .v{font:600 26px/1.1 var(--mono);letter-spacing:-.02em;white-space:nowrap}
+.kpi .v .of{color:var(--dim);font-weight:400}
+.kpi .v.ok{color:var(--green)}
+.kpi .k{font-size:13.5px;font-weight:600;margin-top:8px}
+.kpi .s{font-size:12.5px;color:var(--muted);margin-top:2px}
+/* badges & pills */
+.badges{display:flex;flex-wrap:wrap;gap:6px}
+.badge{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--bg2);border-radius:999px;padding:1px 9px;font:500 11.5px/1.6 var(--mono);color:var(--muted);white-space:nowrap}
+.badge.ok,.badge.privileged{color:var(--green2);background:var(--mint);border-color:var(--mintline)}
+.badge.direct{color:var(--teal);background:var(--teal-bg);border-color:var(--tealline)}
+.badge.bad{color:var(--rose);background:var(--rose-bg);border-color:var(--roseline)}
+.badge.warn{color:var(--stone);background:var(--stone-bg);border-color:var(--stoneline)}
+.badge.off{color:var(--dim);background:var(--bg)}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block}
+.pill{display:inline-flex;align-items:center;font:600 10px/1 var(--mono);letter-spacing:.08em;padding:4px 7px;border-radius:4px;text-transform:uppercase;white-space:nowrap;border:1px solid transparent}
+.pill.model{background:var(--mint2);color:var(--green2);border-color:var(--mintline)}
+.pill.trace{background:var(--stone-bg);color:var(--stone);border-color:var(--stoneline)}
 /* sections */
-section{padding:30px 0}
-h2{font-size:22px;letter-spacing:-.01em;margin:0 0 6px}
-.sub{color:var(--muted);margin:0 0 20px;font-size:14px}
+section{padding:40px 0 8px}
+h2{font-size:20px;letter-spacing:-.012em;margin:0;font-weight:650}
+h2 .zh{font-size:15px;margin-left:10px}
+.sub{color:var(--muted);margin:6px 0 18px;font-size:14px}
+.sub .zh{margin-left:6px}
+/* task x mode matrix */
+.matrix{display:grid;grid-template-columns:minmax(170px,230px) repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.matrix>div{background:var(--bg);padding:16px 18px;min-width:0}
+.matrix>.mx-h{background:var(--bg2);display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;font-weight:600;padding:11px 18px}
+.mx-h .zh{font-size:12.5px}
+.mx-task .tn{font-weight:650;font-size:15.5px}
+.mx-task .zh{font-size:13px;margin-top:1px}
+.mx-task .env{font:11.5px var(--mono);color:var(--dim);margin-top:8px;overflow-wrap:anywhere}
+.mx-cell{cursor:pointer;display:flex;flex-direction:column;gap:10px;transition:background .12s}
+.matrix>.mx-cell:hover{background:var(--bg2)}
+.matrix>.mx-cell.empty{cursor:default;color:var(--dim);font-size:13px;justify-content:center;background:var(--bg)}
+.mx-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.mx-steps{font:600 18px/1.1 var(--mono)}
+.mx-steps small{font-size:12px;color:var(--muted);font-weight:400;margin-left:4px}
+.mx-n{font:12px var(--mono);color:var(--dim);white-space:nowrap}
+.mx-seeds{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.mx-seeds .lbl{font:11px var(--mono);color:var(--dim);margin-right:4px}
+.seed{border:1px solid var(--line);background:var(--bg);border-radius:6px;min-width:28px;padding:1px 7px;font:500 12px/1.6 var(--mono);color:var(--soft);cursor:pointer}
+.seed:hover{border-color:var(--green);color:var(--green)}
+.seed.on{background:var(--mint);border-color:var(--mintline);color:var(--green2)}
+.seed.nov{color:var(--dim);border-style:dashed}
+.mx-act{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px}
+.mx-act .open{color:var(--green);font-weight:600}
+.linkbtn{background:none;border:0;padding:0;color:var(--muted);cursor:pointer;font-size:12.5px}
+.linkbtn:hover{color:var(--green)}
+/* modes */
 .modes{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.mode-card{position:relative;background:var(--panel);border:1px solid var(--border);border-radius:var(--r);padding:20px 22px 18px;overflow:hidden}
-.mode-card:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--accent)}
-.mode-card .title{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px}
-.mode-card .desc{color:var(--muted);font-size:13.5px;margin:6px 0 14px;max-width:560px}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-.stat .n{font:700 22px/1.1 var(--mono)}
+.mode-card{border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:var(--r);padding:18px 22px 20px;background:var(--bg)}
+.mode-card .title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mode-card .desc{color:var(--muted);font-size:14px;margin:10px 0 16px;max-width:560px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;border-top:1px solid var(--line);padding-top:14px}
+.stat .n{font:600 20px/1.1 var(--mono)}
 .stat .l{font-size:12px;color:var(--muted);margin-top:4px}
-/* matrix */
-.matrix{display:grid;grid-template-columns:180px repeat(4,minmax(0,1fr));border:1px solid var(--border);border-radius:var(--r);overflow:hidden;background:var(--panel)}
-.matrix>div{padding:14px 16px;border-right:1px solid var(--border);border-bottom:1px solid var(--border);min-height:64px}
-.matrix>div:nth-child(5n){border-right:0}
-.matrix .head{font:600 12px/1.2 var(--mono);letter-spacing:.08em;color:var(--muted);text-transform:uppercase;min-height:0;background:var(--bg2)}
-.matrix .rowh{display:flex;flex-direction:column;justify-content:center;gap:6px;background:var(--bg2)}
-.cell{cursor:pointer;transition:background .15s}
-.cell:hover{background:var(--panel3)}
-.cell .big{font:700 20px/1 var(--mono)}
-.cell .small{font-size:12px;color:var(--muted);margin-top:6px}
-.cell.empty{cursor:default;color:var(--dim)}
-.cell.empty:hover{background:none}
 /* filters */
-.filters{position:sticky;top:58px;z-index:20;background:rgba(14,17,23,.92);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--border);padding:12px 0}
-.filters .wrap{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:center}
-.fgroup{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.fgroup .lbl{font:600 11px/1 var(--mono);letter-spacing:.12em;color:var(--dim);text-transform:uppercase;margin-right:4px}
-.chip{border:1px solid var(--border2);background:var(--panel);border-radius:999px;padding:5px 12px;font-size:13px;cursor:pointer;color:var(--soft);transition:all .12s}
-.chip:hover{border-color:var(--muted)}
-.chip.on{background:var(--text);color:#0b0e14;border-color:var(--text);font-weight:600}
-select{background:var(--panel);color:var(--text);border:1px solid var(--border2);border-radius:8px;padding:5px 8px;font:13px var(--sans)}
-.count{margin-left:auto;color:var(--muted);font:13px var(--mono)}
-/* grid */
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px;padding-top:22px}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);overflow:hidden;cursor:pointer;transition:transform .16s,border-color .16s,box-shadow .16s;display:flex;flex-direction:column}
-.card:hover{transform:translateY(-3px);border-color:var(--border2);box-shadow:0 16px 40px rgba(0,0,0,.35)}
-.thumb{position:relative;aspect-ratio:16/10;background:linear-gradient(135deg,#1a2130,#0f131b);overflow:hidden}
-.thumb img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .4s}
-.card:hover .thumb img{transform:scale(1.04)}
+.filters{position:sticky;top:56px;z-index:20;background:rgba(255,255,255,.95);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0;margin-top:18px}
+.filters .wrap{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center}
+.fgroup{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.fgroup .lbl{font:500 11px/1 var(--mono);letter-spacing:.06em;color:var(--dim);text-transform:uppercase;margin-right:6px}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:3px 11px;font-size:13px;cursor:pointer;color:var(--soft);transition:border-color .12s,background .12s}
+.chip:hover{border-color:var(--line2);background:var(--bg2)}
+.chip.on{background:var(--mint);color:var(--green2);border-color:var(--mintline);font-weight:600}
+select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:3px 8px;font:13px var(--sans)}
+.count{margin-left:auto;color:var(--muted);font:12.5px var(--mono)}
+/* gallery */
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;padding:24px 0 8px}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;cursor:pointer;transition:border-color .15s;display:flex;flex-direction:column}
+.card:hover{border-color:var(--line2)}
+.card:hover .tn{color:var(--green)}
+.thumb{position:relative;aspect-ratio:16/10;background:var(--bg3);overflow:hidden;border-bottom:1px solid var(--line)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .thumb .ov{position:absolute;inset:auto 10px 10px 10px;display:flex;justify-content:space-between;align-items:flex-end;gap:8px}
-.thumb .play{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:opacity .2s;background:rgba(0,0,0,.25)}
-.card:hover .thumb .play{opacity:1}
-.play i{width:54px;height:54px;border-radius:50%;background:rgba(255,255,255,.92);display:grid;place-items:center}
-.play i:after{content:"";border-left:16px solid #0b0e14;border-top:10px solid transparent;border-bottom:10px solid transparent;margin-left:4px}
+.thumb .play{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:opacity .15s;background:rgba(16,24,20,.16)}
+.card:hover .thumb .play,.card:focus-visible .thumb .play{opacity:1}
+.play i{width:48px;height:48px;border-radius:50%;background:#fff;display:grid;place-items:center}
+.play i:after{content:"";border-left:14px solid var(--green);border-top:9px solid transparent;border-bottom:9px solid transparent;margin-left:4px}
 .thumb .noimg{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);font:12px var(--mono)}
 .card .body{padding:14px 16px 16px;display:flex;flex-direction:column;gap:8px}
-.card .t{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:16px}
-.card .meta{display:flex;gap:12px;color:var(--muted);font:12.5px var(--mono);flex-wrap:wrap}
-.empty-state{padding:60px 0;text-align:center;color:var(--muted)}
+.card .t{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.card .tn{font-weight:650;font-size:15.5px;transition:color .15s}
+.card .t .zh{font-size:12.5px;margin-left:8px}
+.card .meta{display:flex;gap:12px;color:var(--muted);font:12px var(--mono);flex-wrap:wrap}
+.empty-state{padding:56px 0;text-align:center;color:var(--muted)}
 /* theater */
-.theater{position:fixed;inset:0;z-index:100;background:rgba(5,7,10,.86);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:none;overflow:auto}
+.theater{position:fixed;inset:0;z-index:100;background:rgba(246,249,247,.985);display:none;overflow:auto}
 .theater.open{display:block}
-.th-inner{max-width:1600px;margin:18px auto;padding:0 20px 30px}
-.th-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
-.th-head h3{margin:0;font-size:22px;letter-spacing:-.01em}
-.th-head .sp{flex:1}
-.iconbtn{background:var(--panel);border:1px solid var(--border2);border-radius:10px;padding:7px 12px;cursor:pointer;font-size:13px;color:var(--soft);display:inline-flex;align-items:center;gap:6px}
-.iconbtn:hover{border-color:var(--muted);color:var(--text)}
-.iconbtn.on{background:rgba(56,189,248,.14);border-color:rgba(56,189,248,.5);color:var(--cyan)}
-.th-main{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px}
-.stage{background:#05070A;border:1px solid var(--border);border-radius:var(--r);overflow:hidden}
-.videos{display:grid;grid-template-columns:1fr;gap:2px;background:#000}
+.th-inner{max-width:1560px;margin:0 auto;padding:18px 24px 32px}
+.th-head{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.th-head h3{margin:0;font-size:18px;letter-spacing:-.012em;font-weight:650;white-space:nowrap}
+.th-head h3 .zh{font-size:14px;margin-left:6px}
+.th-head h3 .sd{font:400 13px var(--mono);color:var(--dim);margin-left:8px}
+.th-head .sp{flex:1;min-width:8px}
+.cmp{font-size:12.5px;color:var(--muted);white-space:nowrap}
+.iconbtn{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 10px;cursor:pointer;font-size:12.5px;color:var(--soft);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.iconbtn:hover{border-color:var(--line2);color:var(--ink)}
+.iconbtn.on{background:var(--mint);border-color:var(--mintline);color:var(--green2)}
+.th-main{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:16px}
+.stage{background:var(--bg);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.videos{display:grid;grid-template-columns:1fr;gap:2px;background:var(--frame)}
 .videos.compare{grid-template-columns:1fr 1fr}
-.vbox{position:relative;background:#000;aspect-ratio:16/9}
-.vbox video,.vbox img{display:block;width:100%;height:100%;background:#000;object-fit:contain}
-.vbox .novideo img{position:absolute;inset:0;opacity:.45}
-.vbox .tag{position:absolute;left:10px;top:10px;font:600 11px/1 var(--mono);padding:5px 8px;border-radius:6px;background:rgba(10,12,17,.8);border:1px solid var(--border2)}
-.vbox .novideo{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font:13px var(--mono);text-align:center;padding:20px}
-.controls{display:flex;align-items:center;gap:8px;padding:10px 12px;border-top:1px solid var(--border);background:var(--panel);flex-wrap:wrap}
+.vbox{position:relative;background:var(--frame);aspect-ratio:16/9}
+.vbox video,.vbox img{display:block;width:100%;height:100%;background:var(--frame);object-fit:contain}
+.vbox .novideo img{position:absolute;inset:0;opacity:.4}
+.vbox .tag{position:absolute;left:10px;top:10px;display:inline-flex;align-items:center;gap:6px;font:500 11px/1 var(--mono);letter-spacing:.04em;padding:5px 8px;border-radius:5px;background:rgba(16,24,20,.78);color:#E7EFEA}
+.videos:not(.compare) .vbox.has-video .tag{display:none}
+.vbox .tag:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--tag,#A7F3D0)}
+.vbox .novideo{position:absolute;inset:0;display:grid;place-items:center;color:#A9B8AF;font:13px var(--mono);text-align:center;padding:20px}
+.controls{display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid var(--line);flex-wrap:wrap}
 .controls .grp{display:flex;gap:4px;align-items:center}
-.cbtn{background:var(--panel3);border:1px solid var(--border2);border-radius:8px;padding:5px 10px;cursor:pointer;font:600 12.5px var(--mono);color:var(--soft);min-width:34px}
-.cbtn:hover{color:var(--text);border-color:var(--muted)}
-.cbtn.on{background:var(--text);color:#0b0e14;border-color:var(--text)}
-.cbtn.primary{background:var(--cyan);color:#04141d;border-color:var(--cyan);min-width:74px}
-.readout{font:600 13px var(--mono);color:var(--text);margin-left:auto;white-space:nowrap}
+.cbtn{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer;font:500 12.5px var(--mono);color:var(--soft);min-width:34px}
+.cbtn:hover{border-color:var(--line2);color:var(--ink)}
+.cbtn.on{background:var(--mint);color:var(--green2);border-color:var(--mintline)}
+.cbtn.primary{background:var(--green);color:#fff;border-color:var(--green);min-width:86px}
+.cbtn.primary:hover{background:var(--green2);border-color:var(--green2);color:#fff}
+.readout{font:500 13px var(--mono);margin-left:auto;white-space:nowrap}
 .readout .s{color:var(--muted);font-weight:400}
-.sbar{position:relative;height:34px;margin:0 12px 12px;cursor:pointer}
-.sbar .track{position:absolute;left:0;right:0;top:13px;height:8px;border-radius:4px;background:var(--panel3);overflow:hidden}
-.sbar .seg{position:absolute;top:0;bottom:0;opacity:.38}
+.sbar{position:relative;height:34px;margin:2px 14px 12px;cursor:pointer}
+.sbar .track{position:absolute;left:0;right:0;top:14px;height:6px;border-radius:3px;background:var(--bg3);overflow:hidden}
+.sbar .seg{position:absolute;top:0;bottom:0;opacity:.28}
 .sbar .seg.done{opacity:1}
-.sbar .head{position:absolute;top:9px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:var(--text);border:3px solid var(--accent,var(--cyan));box-shadow:0 0 0 3px rgba(0,0,0,.4);pointer-events:none}
-.sbar .succ{position:absolute;top:0;width:10px;height:10px;margin-left:-5px;transform:rotate(45deg);background:var(--green);pointer-events:none}
-.sbar .tick{position:absolute;top:9px;width:1px;height:16px;background:rgba(255,255,255,.18);pointer-events:none}
-.sbar .hover{position:absolute;bottom:30px;transform:translateX(-50%);background:var(--panel3);border:1px solid var(--border2);border-radius:6px;padding:3px 8px;font:12px var(--mono);white-space:nowrap;display:none;pointer-events:none}
+.sbar .knob{position:absolute;top:10px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:#fff;border:3px solid var(--accent,var(--green));pointer-events:none}
+.sbar .succ{position:absolute;top:1px;width:9px;height:9px;margin-left:-4.5px;transform:rotate(45deg);background:var(--green);pointer-events:none}
+.sbar .tick{position:absolute;top:11px;width:1px;height:12px;background:rgba(17,28,22,.16);pointer-events:none}
+.sbar .hover{position:absolute;bottom:30px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:5px;padding:3px 8px;font:12px var(--mono);white-space:nowrap;display:none;pointer-events:none}
 .side{display:flex;flex-direction:column;gap:12px;min-width:0}
-.box{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);overflow:hidden}
-.box .bh{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border);font:600 11px/1 var(--mono);letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
-.box .bh .r{margin-left:auto;letter-spacing:0;text-transform:none;font-weight:500}
+.box{background:var(--bg);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.box .bh{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--line);font:600 11px/1.3 var(--mono);letter-spacing:.05em;color:var(--muted);text-transform:uppercase;background:var(--bg2);min-height:40px;white-space:nowrap}
+.box .bh .zh{text-transform:none;letter-spacing:0;font:400 12px var(--sans);color:var(--dim);flex-shrink:0}
+.box .bh .r{margin-left:auto;letter-spacing:0;text-transform:none;font-weight:500;display:inline-flex;align-items:center;gap:6px;flex-shrink:0;white-space:nowrap}
 .now{padding:14px 16px}
-.now .st{font-size:19px;font-weight:720;display:flex;align-items:center;gap:10px}
+.now .st{font-size:17px;font-weight:650;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .now .sm{color:var(--soft);font-size:14px;margin-top:4px}
 .now .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-.kv{font:12px var(--mono);background:var(--panel3);border:1px solid var(--border2);border-radius:6px;padding:3px 7px;color:var(--soft)}
-.kv b{color:var(--text);font-weight:600}
-.code{font:12.5px/1.75 var(--mono);max-height:430px;overflow:auto;padding:6px 0;background:#10141B}
-.code .ln{display:flex;white-space:pre;padding-right:12px}
-.code .ln .no{width:46px;flex:none;text-align:right;padding-right:12px;color:var(--dim);user-select:none}
-.code .ln .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.code .ln.ran .no{color:#3d8f74}
-.code .ln.cur{background:rgba(52,211,153,.14);box-shadow:inset 3px 0 0 var(--emerald)}
-.code .ln.cur .no{color:var(--emerald);font-weight:700}
-.code .ln.cur .no:before{content:"\25B6  ";font-size:9px}
-.code .k{color:#C678DD}.code .s{color:#98C379}.code .c{color:#6A7386;font-style:italic}.code .n{color:#D19A66}.code .f{color:#61AFEF}.code .k2{color:#D19A66}.code .sf{color:#E06C75}
-.thought{padding:14px 16px;max-height:330px;overflow:auto;font-size:14.5px;color:var(--soft);border-left:3px solid var(--cyan);margin:12px 14px;background:#10141B;border-radius:0 10px 10px 0}
-.thought p{margin:0 0 9px}
-.thought strong{color:var(--text)}
-.thought code{font:12.5px var(--mono);background:var(--panel3);padding:1px 5px;border-radius:4px}
-.call{margin:0 14px 14px;font:12.5px/1.6 var(--mono);background:#10141B;border:1px solid var(--border);border-radius:10px;padding:10px 12px;white-space:pre-wrap;word-break:break-word;color:var(--soft);max-height:220px;overflow:auto}
-.call .fn{color:#61AFEF;font-weight:700}
-.fb{display:flex;gap:6px;flex-wrap:wrap;margin:0 14px 14px}
-.th-lower{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px;margin-top:16px}
-.events{max-height:440px;overflow:auto}
-.ev{display:grid;grid-template-columns:92px 1fr;gap:12px;padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;transition:background .12s}
-.ev:hover{background:var(--panel2)}
-.ev.active{background:rgba(56,189,248,.09);box-shadow:inset 3px 0 0 var(--accent,var(--cyan))}
+.kv{font:12px var(--mono);background:var(--bg2);border:1px solid var(--line);border-radius:5px;padding:2px 7px;color:var(--muted)}
+.kv b{color:var(--ink);font-weight:600}
+/* light code pane */
+.code{font:12.5px/1.75 var(--mono);max-height:440px;overflow:auto;padding:6px 0;background:var(--bg2);color:var(--ink)}
+.code .ln{display:flex;white-space:pre;padding-right:16px;min-width:max-content}
+.code .ln .no{width:50px;flex:none;text-align:right;padding-right:14px;color:#A3B3A9;user-select:none}
+.code .ln .tx{flex:1}
+.code .ln.ran .no{color:#4D9A6A}
+.code .ln.cur{background:var(--mint2);box-shadow:inset 3px 0 0 var(--green)}
+.code .ln.cur .no{color:var(--green);font-weight:700}
+.code .ln.cur .no:before{content:"\25B6  ";font-size:8px}
+.code .k{color:#166534;font-weight:600}.code .s{color:#0F766E}.code .c{color:#7A8D82;font-style:italic}.code .n{color:#1D4ED8}.code .f{color:#1F3A2B;font-weight:500}.code .k2{color:#1D4ED8;font-weight:600}.code .sf{color:#52645A;font-style:italic}
+.thought{padding:12px 16px;max-height:330px;overflow:auto;font-size:14.5px;color:var(--soft);border-left:3px solid var(--accent,var(--green));margin:12px 14px;background:var(--bg2);border-radius:0 8px 8px 0}
+.thought.is-trace{font-size:13.5px;color:var(--muted);border-left-color:var(--line2)}
+.thought p{margin:0 0 8px}
+.thought p:last-child{margin-bottom:0}
+.thought strong{color:var(--ink)}
+.thought code{font:12.5px var(--mono);background:var(--bg3);padding:1px 5px;border-radius:4px;color:var(--green2)}
+.call{margin:0 14px 14px;font:12.5px/1.6 var(--mono);background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;white-space:pre-wrap;word-break:break-word;color:var(--soft);max-height:220px;overflow:auto}
+.call .fn{color:var(--green2);font-weight:700}
+.call .ak{color:var(--teal)}
+.fb{display:flex;gap:6px;flex-wrap:wrap;margin:0 14px 12px}
+.fb:empty{display:none}
+.th-lower{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:16px;margin-top:16px}
+.events{max-height:440px;overflow-y:auto;overflow-x:hidden}
+.ev{display:grid;grid-template-columns:92px minmax(0,1fr);gap:12px;padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .12s}
+.ev>div{min-width:0}
+.ev:last-child{border-bottom:0}
+.ev:hover{background:var(--bg2)}
+.ev.active{background:var(--mint);box-shadow:inset 3px 0 0 var(--accent,var(--green))}
 .ev.past .ttl{color:var(--soft)}
-.ev .when{font:12px/1.4 var(--mono);color:var(--muted)}
-.ev .when b{display:block;color:var(--text);font-size:12.5px}
-.ev .ttl{font-weight:650;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.ev .cd{font:12px/1.5 var(--mono);color:#9fb2c8;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev .when{font:12px/1.4 var(--mono);color:var(--dim)}
+.ev .when b{display:block;color:var(--ink);font-size:12.5px;font-weight:500}
+.ev .ttl{font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ev .cd{font:12px/1.5 var(--mono);color:#2F5D45;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ev .th{font-size:13px;color:var(--muted);margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .ev.active .th{-webkit-line-clamp:6;color:var(--soft)}
 .sw{width:10px;height:10px;border-radius:3px;flex:none}
-.metatable{display:grid;grid-template-columns:150px 1fr;font-size:13px}
-.metatable div{padding:7px 14px;border-bottom:1px solid var(--border);min-width:0;overflow-wrap:anywhere}
+.metatable{display:grid;grid-template-columns:140px 1fr;font-size:13px}
+.metatable div{padding:7px 14px;border-bottom:1px solid var(--line);min-width:0;overflow-wrap:anywhere}
 .metatable div:nth-child(odd){color:var(--muted);font:12px var(--mono)}
-.metatable div:nth-child(even){font:12.5px var(--mono);color:var(--text)}
-.kbd{font:11px var(--mono);border:1px solid var(--border2);border-bottom-width:2px;border-radius:5px;padding:1px 5px;color:var(--muted)}
-footer{border-top:1px solid var(--border);margin-top:40px;padding:26px 0 40px;color:var(--dim);font-size:13px}
+.metatable div:nth-child(even){font:12.5px var(--mono)}
+.kbd{font:11px var(--mono);border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;padding:0 5px;color:var(--muted);background:var(--bg)}
+footer{border-top:1px solid var(--line);margin-top:48px;padding:24px 0 40px;color:var(--dim);font-size:13px;background:var(--bg2)}
 footer code{font-family:var(--mono);color:var(--muted)}
-@media (max-width:1100px){.metrics{grid-template-columns:repeat(2,1fr)}.modes{grid-template-columns:1fr}.th-main,.th-lower{grid-template-columns:1fr}.matrix{grid-template-columns:120px repeat(4,minmax(0,1fr))}}
-@media (max-width:700px){.wrap{padding:0 16px}.matrix{font-size:12px}.matrix>div{padding:10px}.stats{grid-template-columns:repeat(2,1fr)}.videos.compare{grid-template-columns:1fr}}
+@media (max-width:1100px){.th-main,.th-lower{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.modes{grid-template-columns:1fr}}
+@media (max-width:760px){.wrap{padding:0 18px}.hero{padding-top:40px}.topbar nav{display:none}.grid{grid-template-columns:1fr}
+  .matrix{grid-template-columns:1fr 1fr}.matrix>.mx-task{grid-column:1/-1;background:var(--bg2)}.matrix>.mx-corner{display:none}
+  .stats{grid-template-columns:repeat(2,1fr)}.videos.compare{grid-template-columns:1fr}.th-inner{padding:12px 12px 24px}}
 </style>
 </head>
 <body>
 <div class="topbar"><div class="wrap">
-  <div class="brand"><span class="logo"></span>CoDL <span class="muted" style="font-weight:500">Trajectory Showcase</span></div>
-  <nav><a href="#overview">Overview</a><a href="#matrix">Task matrix</a><a href="#episodes">Episodes</a></nav>
+  <div class="brand"><span class="mark"></span>CoDL<span class="sub">Trajectory Showcase · 轨迹展示</span></div>
+  <nav><a href="#overview">Overview</a><a href="#matrix">Tasks</a><a href="#approach">Modes</a><a href="#gallery">Episodes</a></nav>
 </div></div>
 
 <header class="hero" id="overview"><div class="wrap">
-  <div class="eyebrow">Bimanual SAPIEN manipulation · cross_eef_sim/trajectory/v1</div>
+  <div class="eyebrow">CoDL course project · bimanual SAPIEN manipulation</div>
   <h1 id="title"></h1>
-  <p class="lead">Each trajectory is a recorded HDF5 episode. The videos show the base and wrist cameras alongside
-  what is driving the robot at that step: the planner script line being executed (privileged planner), or the model's
-  reasoning, tool call and feedback (direct agent).</p>
-  <div class="metrics" id="metrics"></div>
+  <p class="lead">Each trajectory is a recorded HDF5 episode. The videos show the base and wrist cameras next to
+  whatever is driving the robot at that step: the collection-script line a privileged planner is executing, or the
+  reasoning, tool call and feedback of a language-model agent.</p>
+  <p class="lead-zh">每条轨迹都是一段录制的 HDF5 回合。视频同步展示底座与腕部相机画面，以及当前驱动机器人的内容：特权规划器正在执行的脚本行，或大模型智能体的推理、工具调用与反馈。</p>
+  <div class="kpis" id="kpis"></div>
 </div></header>
 
 <main>
-<section><div class="wrap">
-  <h2>Two ways to drive the same robot</h2>
-  <p class="sub">Episode counts and outcomes per data-collection mode.</p>
-  <div class="modes" id="modes"></div>
-</div></section>
-
 <section id="matrix"><div class="wrap">
-  <h2>Task × mode coverage</h2>
-  <p class="sub">Click a cell to filter the episode gallery.</p>
+  <h2>Task × mode overview<span class="zh">任务 × 模式总览</span></h2>
+  <p class="sub">Click a cell to open its best episode in the synchronized player, or pick a seed.<span class="zh">点击单元格直接播放，或选择具体种子。</span></p>
   <div class="matrix" id="matrixGrid"></div>
 </div></section>
 
+<section id="approach"><div class="wrap">
+  <h2>Two ways to drive the same robot<span class="zh">同一机器人的两种驱动方式</span></h2>
+  <p class="sub">Episode counts and outcomes per data-collection mode.<span class="zh">按采集模式统计回合数与结果。</span></p>
+  <div class="modes" id="modes"></div>
+</div></section>
+
+<section id="gallery" style="padding-bottom:0"><div class="wrap">
+  <h2>Episodes<span class="zh">轨迹库</span></h2>
+  <p class="sub" style="margin-bottom:0">Filter by task, mode or replay verification, then open any card.<span class="zh">筛选后点击卡片打开同步播放器。</span></p>
+</div></section>
 <div class="filters" id="episodes"><div class="wrap">
   <div class="fgroup" id="fTask"><span class="lbl">Task</span></div>
   <div class="fgroup" id="fMode"><span class="lbl">Mode</span></div>
-  <div class="fgroup"><span class="lbl">Seed</span><select id="fSeed"></select></div>
-  <div class="fgroup"><label class="chip" id="fSucc"><input type="checkbox" id="fSuccBox" style="display:none">Success only</label></div>
+  <div class="fgroup" id="fVerify"><span class="lbl">Verification</span></div>
+  <div class="fgroup"><span class="lbl">Seed</span><select id="fSeed" aria-label="Seed"></select></div>
+  <div class="fgroup"><button class="chip" id="fSucc" type="button">Success only</button></div>
   <div class="count" id="count"></div>
 </div></div>
 <div class="wrap"><div class="grid" id="grid"></div></div>
@@ -753,7 +828,7 @@ footer code{font-family:var(--mono);color:var(--muted)}
 
 <footer><div class="wrap">
   <div id="foot"></div>
-  <div style="margin-top:6px">Serve locally with <code>python3 -m http.server</code> in this directory. Keyboard in the player:
+  <div style="margin-top:6px">Serve locally with <code>python3 -m http.server</code> in this directory. Player keys · 快捷键:
   <span class="kbd">Space</span> play/pause · <span class="kbd">←</span>/<span class="kbd">→</span> frame step ·
   <span class="kbd">Shift</span>+<span class="kbd">←</span>/<span class="kbd">→</span> previous/next event · <span class="kbd">Esc</span> close.</div>
 </div></footer>
@@ -761,9 +836,9 @@ footer code{font-family:var(--mono);color:var(--muted)}
 <div class="theater" id="theater" aria-modal="true" role="dialog">
   <div class="th-inner">
     <div class="th-head">
-      <h3 id="thTitle"></h3><span id="thBadges" class="badges" style="margin:0"></span>
+      <h3 id="thTitle"></h3><span id="thBadges" class="badges"></span>
       <span class="sp"></span>
-      <label class="muted" style="font-size:13px" id="cmpWrap">Compare with
+      <label class="cmp" id="cmpWrap">Compare with
         <select id="cmpSel"></select></label>
       <button class="iconbtn" id="cmpBtn">⇆ Side-by-side</button>
       <a class="iconbtn" id="dlBtn" download>↓ MP4</a>
@@ -772,8 +847,8 @@ footer code{font-family:var(--mono);color:var(--muted)}
     <div class="th-main">
       <div class="stage">
         <div class="videos" id="videos">
-          <div class="vbox" id="vbox1"><video id="v1" playsinline preload="auto"></video><span class="tag" id="tag1"></span><div class="novideo" id="nv1" hidden></div></div>
-          <div class="vbox" id="vbox2" hidden><video id="v2" playsinline preload="auto" muted></video><span class="tag" id="tag2"></span><div class="novideo" id="nv2" hidden></div></div>
+          <div class="vbox" id="vbox1"><video id="v1" playsinline preload="metadata"></video><span class="tag" id="tag1"></span><div class="novideo" id="nv1" hidden></div></div>
+          <div class="vbox" id="vbox2" hidden><video id="v2" playsinline preload="metadata" muted></video><span class="tag" id="tag2"></span><div class="novideo" id="nv2" hidden></div></div>
         </div>
         <div class="controls">
           <div class="grp"><button class="cbtn primary" id="playBtn">▶ Play</button></div>
@@ -781,7 +856,7 @@ footer code{font-family:var(--mono);color:var(--muted)}
           <div class="grp" id="rates"></div>
           <div class="readout" id="readout"></div>
         </div>
-        <div class="sbar" id="sbar"><div class="track" id="track"></div><div class="hover" id="sbHover"></div><div class="head" id="sbHead"></div></div>
+        <div class="sbar" id="sbar"><div class="track" id="track"></div><div class="hover" id="sbHover"></div><div class="knob" id="sbHead"></div></div>
       </div>
       <div class="side">
         <div class="box"><div class="bh"><span id="nowLbl">Now</span><span class="r mono" id="nowR"></span></div><div class="now" id="now"></div></div>
@@ -789,8 +864,8 @@ footer code{font-family:var(--mono);color:var(--muted)}
       </div>
     </div>
     <div class="th-lower">
-      <div class="box"><div class="bh">Synchronized event timeline<span class="r" id="evCount"></span></div><div class="events" id="events"></div></div>
-      <div class="box"><div class="bh">Episode metadata</div><div class="metatable" id="meta"></div></div>
+      <div class="box"><div class="bh">Synchronized event timeline<span class="zh">同步事件时间线</span><span class="r" id="evCount"></span></div><div class="events" id="events"></div></div>
+      <div class="box"><div class="bh">Episode metadata<span class="zh">回合信息</span></div><div class="metatable" id="meta"></div></div>
     </div>
   </div>
 </div>
@@ -801,8 +876,11 @@ footer code{font-family:var(--mono);color:var(--muted)}
 const M = JSON.parse(document.getElementById("manifest").textContent);
 const EPS = M.episodes || [];
 const BY_ID = Object.fromEntries(EPS.map(e => [e.id, e]));
-const COLORS = ["#38BDF8","#34D399","#A78BFA","#FBBF24","#F472B6","#2DD4BF","#818CF8","#FB923C"];
-const ACCENT = {direct:"#38BDF8", privileged:"#34D399"};
+const COLORS = ["#15803D","#0F766E","#65A30D","#0E7490","#4D7C0F","#475569","#A16207","#047857"];
+const ACCENT = {direct:"#0F766E", privileged:"#15803D"};
+const TAG_DOT = {direct:"#99F6E4", privileged:"#A7F3D0"};
+const ZH = M.task_subtitles || {};
+const MODE_ZH = {direct:"大模型直接控制", privileged:"特权规划器"};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -812,6 +890,10 @@ const fmtNum = n => n == null ? "—" : Number(n).toLocaleString("en-US");
 const humanize = s => !s ? "—" : String(s).split(/[_\-\s]+/).filter(Boolean).map(w => w === w.toUpperCase() ? w : w[0].toUpperCase() + w.slice(1)).join(" ");
 const modeName = m => m === "direct" ? "Direct Agent" : "Privileged Planner";
 const modeLong = e => e.mode === "direct" ? `Direct · ${e.model_label || M.model_label}` : "Privileged Planner";
+const isVerified = e => !!(e.verify && e.verify.verified === true);
+const seedCmp = (a, b) => (Number(a.seed) - Number(b.seed)) || String(a.seed).localeCompare(String(b.seed));
+const rank = e => (e.video ? 4 : 0) + (isVerified(e) ? 2 : 0) + (e.success === true ? 1 : 0);
+const bestOf = list => [...list].sort((a, b) => rank(b) - rank(a) || seedCmp(a, b))[0];
 function h(tag, props = {}, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -832,48 +914,68 @@ function succBadge(e) {
   if (e.success === false) return h("span", {class: "badge bad"}, "✕ failed");
   return h("span", {class: "badge off"}, "outcome n/a");
 }
+function verifyErr(v) { return v ? (v.max_joint_err_rad ?? v.max_qpos_err ?? null) : null; }
 function verifyBadge(e) {
   const v = e.verify;
   if (!v) return h("span", {class: "badge off", title: "No replay verification report entry"}, "not verified");
-  if (v.verified === true) return h("span", {class: "badge ok", title: v.max_qpos_err != null ? `max qpos err ${v.max_qpos_err}` : ""}, "✓ replay-verified");
+  const err = verifyErr(v);
+  if (v.verified === true) return h("span", {class: "badge ok", title: err != null ? `max joint replay error ${err} rad` : ""}, "✓ replay-verified");
   if (v.verified === false) return h("span", {class: "badge bad"}, "✕ replay mismatch");
   return h("span", {class: "badge warn"}, v.status || "verify: unknown");
 }
+function srcPill(src) {
+  if (src === "model") return h("span", {class: "pill model", title: "Reasoning text recorded verbatim from the model"}, "Model output");
+  if (src === "trace") return h("span", {class: "pill trace", title: "Provider reasoning was not recorded in plain text; this factual trace is built from the tool call arguments and receipt"}, "Planner trace");
+  return null;
+}
 
 /* ── overview ── */
+function verifySummary() {
+  const s = M.verify_summary;
+  if (s && s.total_entries) return s;
+  // Older manifests: fall back to the report entries attached to showcase episodes.
+  const withV = EPS.filter(e => e.verify), ok = withV.filter(isVerified), dir = e => e.mode === "direct";
+  const errs = ok.map(e => verifyErr(e.verify)).filter(v => v != null);
+  return {total_entries: withV.length, total_verified: ok.length,
+    privileged_total: withV.filter(e => !dir(e)).length, privileged_verified: ok.filter(e => !dir(e)).length,
+    direct_total: withV.filter(dir).length, direct_verified: ok.filter(dir).length,
+    max_joint_error_rad: errs.length ? Math.max(...errs) : null, reports: M.verify_reports || []};
+}
 function renderOverview() {
-  $("title").innerHTML = esc(M.title).replace(/^CoDL/, '<span class="grad">CoDL</span>');
+  $("title").innerHTML = esc(M.title).replace(/^CoDL/, '<span class="accent">CoDL</span>');
   document.title = M.title;
+  const S = verifySummary();
   const n = EPS.length;
-  const verified = EPS.filter(e => e.verify && e.verify.verified === true).length;
-  const reported = EPS.filter(e => e.verify).length;
-  const succ = EPS.filter(e => e.success === true).length;
+  const pTotal = Math.max(S.privileged_total || 0, EPS.filter(e => e.mode !== "direct").length);
+  const dTotal = Math.max(S.direct_total || 0, EPS.filter(e => e.mode === "direct").length);
+  const pOk = S.privileged_verified || 0, dOk = S.direct_verified || 0;
   const steps = EPS.reduce((a, e) => a + (e.total_steps || 0), 0);
-  const secs = EPS.reduce((a, e) => a + (e.duration_s || 0), 0);
-  const bytes = EPS.reduce((a, e) => a + ((e.hdf5 || {}).size_bytes || 0), 0);
-  const errs = EPS.map(e => e.verify && e.verify.max_qpos_err).filter(v => v != null);
+  const videos = EPS.filter(e => e.video).length;
   const covered = M.tasks.filter(t => EPS.some(e => e.task === t));
-  const card = (k, v, s, extra, cls) => h("div", {class: "metric"}, h("div", {class: "k"}, k), h("div", {class: "v " + (cls || "")}, v), s ? h("div", {class: "s"}, s) : null, extra || null);
-  $("metrics").replaceChildren(
-    card("Verified HDF5 episodes", fmtNum(n), `${fmtBytes(bytes)} · ${EPS.filter(e => e.video).length} rendered videos`),
-    card("Replay verified", reported ? fmtPct(verified, n) : "—", reported ? `${verified}/${n} episodes` + (errs.length ? ` · max qpos err ${Math.max(...errs).toExponential(1)}` : "") : "no replay_verify report found", null, n && verified === n ? "ok" : ""),
-    card("Task coverage", `${covered.length}/${M.tasks.length}`, null, h("div", {class: "badges"}, M.tasks.map(t => h("span", {class: "badge " + (covered.includes(t) ? "ok" : "off")}, (covered.includes(t) ? "✓ " : "○ ") + t)))),
-    card("Task success", n ? fmtPct(succ, n) : "—", `${succ}/${n} episodes reach success`),
-    card("Simulated steps", fmtNum(steps), `${secs.toFixed(1)} s of robot time`),
-  );
+  const err = S.max_joint_error_rad;
+  const ratio = (a, b) => b ? [String(a), h("span", {class: "of"}, ` / ${b}`)] : "—";
+  const kpi = (value, label, sub, cls, title) => h("div", {class: "kpi", title},
+    h("div", {class: "v " + (cls || "")}, value), h("div", {class: "k"}, label), sub ? h("div", {class: "s"}, sub) : null);
+  $("kpis").replaceChildren(
+    kpi(ratio(pOk, pTotal), "Privileged verified", "特权规划 · replay-verified HDF5, all seeds", pTotal && pOk === pTotal ? "ok" : ""),
+    kpi(ratio(dOk, dTotal), "Direct pass", `${M.model_label} · 智能体回放通过`, dTotal && dOk === dTotal ? "ok" : ""),
+    kpi(err != null ? `${err.toFixed(3)} rad` : "—", "Max replay error",
+      err != null ? `最大关节回放误差 · ${err.toExponential(1)}` : "最大关节回放误差 · no report", "", err != null ? `${err} rad over ${S.total_verified} verified trajectories` : null),
+    kpi(fmtNum(videos), "Annotated videos", `标注视频 · ${fmtNum(S.total_verified)} verified HDF5 in reports`),
+    kpi(fmtNum(n), "Showcase episodes", `${covered.length}/${M.tasks.length} tasks · ${fmtNum(steps)} steps`));
   const modes = [
-    ["direct", "A language model drives the robot step by step through MCP tools, reading camera images and tool feedback; the video shows its reasoning and each call."],
-    ["privileged", "A scripted planner with privileged object poses runs the collection script; the video highlights the script line executing at each step."],
+    ["privileged", "A scripted planner with privileged object poses runs the collection script; the video highlights the script line executing at each step.", "特权规划器读取物体真值位姿执行采集脚本，视频高亮每一步正在执行的代码行。"],
+    ["direct", "A language model drives the robot step by step through MCP tools, reading camera images and tool feedback; the video shows its reasoning and each call.", "大模型通过 MCP 工具逐步控制机器人，读取相机图像与工具反馈，视频展示其推理与每次调用。"],
   ];
-  $("modes").replaceChildren(...modes.map(([mode, desc]) => {
+  $("modes").replaceChildren(...modes.map(([mode, desc, zh]) => {
     const list = EPS.filter(e => e.mode === mode);
     const s = list.filter(e => e.success === true).length;
     const mean = k => list.length ? (list.reduce((a, e) => a + (k(e) || 0), 0) / list.length) : null;
     const st = (v, l) => h("div", {class: "stat"}, h("div", {class: "n"}, v), h("div", {class: "l"}, l));
     const tasks = new Set(list.map(e => e.task));
     return h("div", {class: "mode-card", style: `--accent:${ACCENT[mode]}`},
-      h("div", {class: "title"}, h("span", {class: "badge " + mode}, h("span", {class: "dot"}), mode === "direct" ? `DIRECT · ${M.model_label}` : "PRIVILEGED PLANNER")),
-      h("div", {class: "desc"}, desc),
+      h("div", {class: "title"}, h("span", {class: "badge " + mode}, h("span", {class: "dot"}), mode === "direct" ? `Direct · ${M.model_label}` : "Privileged Planner"), h("span", {class: "zh", style: "font-size:13px"}, MODE_ZH[mode])),
+      h("div", {class: "desc"}, desc, h("div", {class: "zh", style: "font-size:13px;margin-top:4px"}, zh)),
       h("div", {class: "stats"},
         st(fmtNum(list.length), "episodes"),
         st(list.length ? fmtPct(s, list.length) : "—", "task success"),
@@ -882,52 +984,74 @@ function renderOverview() {
                           : st(mean(e => e.stats.stages) == null ? "—" : mean(e => e.stats.stages).toFixed(1), "mean stages")),
       h("div", {class: "badges", style: "margin-top:14px"}, M.tasks.map(t => h("span", {class: "badge " + (tasks.has(t) ? "" : "off")}, t))));
   }));
-  const reports = (M.verify_reports || []).join(", ") || "none";
-  $("foot").textContent = `Generated ${M.generated_at} · ${M.schema} · ${EPS.length} episodes · verification reports: ${reports}`;
+  const reports = (S.reports && S.reports.length ? S.reports : M.verify_reports || []).join(", ") || "none";
+  $("foot").textContent = `Generated ${M.generated_at} · ${M.schema} · ${EPS.length} episodes · replay reports: ${reports} (${S.total_verified}/${S.total_entries} verified)`;
 }
 
 function renderMatrix() {
   const g = $("matrixGrid");
-  g.replaceChildren(h("div", {class: "head"}, "Mode"), ...M.tasks.map(t => h("div", {class: "head"}, t)));
-  for (const mode of ["direct", "privileged"]) {
-    g.append(h("div", {class: "rowh"}, h("span", {class: "badge " + mode}, h("span", {class: "dot"}), modeName(mode))));
-    for (const task of M.tasks) {
-      const list = EPS.filter(e => e.mode === mode && e.task === task);
-      if (!list.length) { g.append(h("div", {class: "cell empty"}, h("div", {class: "big"}, "—"), h("div", {class: "small"}, "no episodes"))); continue; }
+  const head = mode => h("div", {class: "mx-h"}, h("span", {class: "badge " + mode}, h("span", {class: "dot"}), mode === "direct" ? `Direct · ${M.model_label}` : "Privileged Planner"), h("span", {class: "zh"}, MODE_ZH[mode]));
+  g.replaceChildren(h("div", {class: "mx-h mx-corner"}, "Task", h("span", {class: "zh"}, "任务")), head("privileged"), head("direct"));
+  for (const task of M.tasks) {
+    const env = EPS.find(e => e.task === task && (e.env_id || e.native_task));
+    g.append(h("div", {class: "mx-task"}, h("div", {class: "tn"}, task), ZH[task] ? h("div", {class: "zh"}, ZH[task]) : null,
+      env ? h("div", {class: "env"}, env.env_id || env.native_task) : null));
+    for (const mode of ["privileged", "direct"]) {
+      const list = EPS.filter(e => e.mode === mode && e.task === task).sort(seedCmp);
+      if (!list.length) { g.append(h("div", {class: "mx-cell empty"}, "— no episode · 暂无")); continue; }
+      const best = bestOf(list);
       const s = list.filter(e => e.success === true).length;
-      const v = list.filter(e => e.verify && e.verify.verified === true).length;
-      const seeds = [...new Set(list.map(e => e.seed))].slice(0, 8).join(", ");
-      g.append(h("div", {class: "cell", onclick: () => { state.task = task; state.mode = mode; state.seed = "All"; syncFilters(); $("episodes").scrollIntoView(); }},
-        h("div", {class: "big"}, `${list.length}`, h("span", {class: "muted", style: "font-size:13px;font-weight:500"}, list.length === 1 ? " episode" : " episodes")),
-        h("div", {class: "small"}, `${s}/${list.length} success · ${v}/${list.length} verified`),
-        h("div", {class: "small mono"}, `seeds ${seeds}`)));
+      const v = list.filter(isVerified).length;
+      const steps = list.map(e => e.total_steps), lo = Math.min(...steps), hi = Math.max(...steps);
+      const open = () => openEpisode(best.id);
+      g.append(h("div", {class: "mx-cell", role: "button", tabindex: "0", title: `Open ${task} · seed ${best.seed ?? "—"}`,
+          onclick: open, onkeydown: ev => { if (ev.key === "Enter" && ev.target === ev.currentTarget) open(); }},
+        h("div", {class: "mx-top"}, h("span", {class: "mx-steps"}, lo === hi ? fmtNum(lo) : `${fmtNum(lo)}–${fmtNum(hi)}`, h("small", {}, "steps")),
+          h("span", {class: "mx-n"}, `${list.length} ep`)),
+        h("div", {class: "badges"},
+          h("span", {class: "badge " + (v === list.length ? "ok" : v ? "warn" : "off")}, `${v === list.length ? "✓ " : ""}${v}/${list.length} replay-verified`),
+          h("span", {class: "badge " + (s === list.length ? "ok" : s ? "warn" : "bad")}, `${s}/${list.length} success`)),
+        h("div", {class: "mx-seeds"}, h("span", {class: "lbl"}, "seed"), list.map(e => h("button", {
+          class: "seed" + (e.id === best.id ? " on" : "") + (e.video ? "" : " nov"),
+          title: `${e.total_steps} steps${e.video ? "" : " · no video"}${isVerified(e) ? " · replay-verified" : ""}`,
+          onclick: ev => { ev.stopPropagation(); openEpisode(e.id); }}, String(e.seed ?? "—")))),
+        h("div", {class: "mx-act"}, h("span", {class: "open"}, `${best.video ? "▶ Play" : "Inspect"} seed ${best.seed ?? "—"}`),
+          h("button", {class: "linkbtn", onclick: ev => { ev.stopPropagation(); Object.assign(state, {task, mode, verify: "All", seed: "All"}); syncFilters(); $("episodes").scrollIntoView(); }}, "Filter gallery →"))));
     }
   }
 }
 
 /* ── filters & gallery ── */
-const state = {task: "All", mode: "All", seed: "All", succ: false};
+const state = {task: "All", mode: "All", verify: "All", seed: "All", succ: false};
+const FILTERS = [
+  ["fTask", "task", () => ["All", ...M.tasks], o => o],
+  ["fMode", "mode", () => ["All", "privileged", "direct"], o => o === "direct" ? "Direct" : "Privileged"],
+  ["fVerify", "verify", () => ["All", "verified", "unverified"], o => o === "verified" ? "✓ Replay-verified" : "Not verified"],
+];
 function syncFilters() {
-  for (const [id, key, opts] of [["fTask", "task", ["All", ...M.tasks]], ["fMode", "mode", ["All", "direct", "privileged"]]]) {
+  for (const [id, key, opts, label] of FILTERS) {
     const box = $(id);
     box.querySelectorAll(".chip").forEach(c => c.remove());
-    for (const o of opts) box.append(h("button", {class: "chip" + (state[key] === o ? " on" : ""), onclick: () => { state[key] = o; if (key !== "seed") state.seed = "All"; syncFilters(); }}, o === "All" ? "All" : (key === "mode" ? modeName(o) : o)));
+    for (const o of opts()) box.append(h("button", {class: "chip" + (state[key] === o ? " on" : ""), title: key === "task" ? ZH[o] : null,
+      onclick: () => { state[key] = o; state.seed = "All"; syncFilters(); }}, o === "All" ? "All" : label(o)));
   }
-  const pool = EPS.filter(e => (state.task === "All" || e.task === state.task) && (state.mode === "All" || e.mode === state.mode));
+  const pool = EPS.filter(e => matches(e, false));
   const seeds = [...new Set(pool.map(e => String(e.seed)))].sort((a, b) => (Number(a) - Number(b)) || a.localeCompare(b));
   if (state.seed !== "All" && !seeds.includes(state.seed)) state.seed = "All";
   $("fSeed").replaceChildren(h("option", {value: "All"}, "All"), ...seeds.map(s => h("option", {value: s, selected: s === state.seed}, s)));
   $("fSucc").classList.toggle("on", state.succ);
   renderGrid();
 }
-function filtered() {
-  return EPS.filter(e => (state.task === "All" || e.task === state.task) && (state.mode === "All" || e.mode === state.mode)
-    && (state.seed === "All" || String(e.seed) === state.seed) && (!state.succ || e.success === true));
+function matches(e, withSeed) {
+  return (state.task === "All" || e.task === state.task) && (state.mode === "All" || e.mode === state.mode)
+    && (state.verify === "All" || (state.verify === "verified") === isVerified(e))
+    && (!withSeed || state.seed === "All" || String(e.seed) === state.seed) && (!state.succ || e.success === true);
 }
+function filtered() { return EPS.filter(e => matches(e, true)); }
 function renderGrid() {
   const list = filtered();
   $("count").textContent = `${list.length} of ${EPS.length} episodes`;
-  if (!list.length) { $("grid").replaceChildren(h("div", {class: "empty-state", style: "grid-column:1/-1"}, "No episodes match these filters.")); return; }
+  if (!list.length) { $("grid").replaceChildren(h("div", {class: "empty-state", style: "grid-column:1/-1"}, "No episodes match these filters. 没有符合条件的回合。")); return; }
   $("grid").replaceChildren(...list.map(e => {
     const img = e.thumb || e.poster;
     return h("div", {class: "card", onclick: () => openEpisode(e.id), tabindex: "0", onkeydown: ev => { if (ev.key === "Enter") openEpisode(e.id); }},
@@ -936,11 +1060,12 @@ function renderGrid() {
         h("div", {class: "play"}, h("i")),
         h("div", {class: "ov"}, modeBadge(e), succBadge(e))),
       h("div", {class: "body"},
-        h("div", {class: "t"}, h("span", {}, e.task), h("span", {class: "mono muted", style: "font-size:13px;font-weight:500"}, `seed ${e.seed ?? "—"}`)),
+        h("div", {class: "t"}, h("span", {}, h("span", {class: "tn"}, e.task), ZH[e.task] ? h("span", {class: "zh"}, ZH[e.task]) : null),
+          h("span", {class: "mono dim", style: "font-size:12.5px"}, `seed ${e.seed ?? "—"}`)),
         h("div", {class: "meta"}, h("span", {}, `${e.total_steps} steps`), h("span", {}, `${e.duration_s.toFixed(1)} s`),
           h("span", {}, e.mode === "direct" ? `${e.stats.tool_calls} tool calls` : `${e.stats.stages} stages`),
           h("span", {}, e.video ? "▶ video" : "no video")),
-        h("div", {class: "badges", style: "margin:0"}, verifyBadge(e))));
+        h("div", {class: "badges"}, verifyBadge(e))));
   }));
 }
 
@@ -1029,7 +1154,7 @@ function prettyArgs(name, args) {
   let obj = args;
   try { if (typeof args === "string" && /^[\[{]/.test(args.trim())) obj = JSON.parse(args); } catch (_) {}
   if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-    const lines = Object.entries(obj).map(([k, v]) => `    <span style="color:#E5C07B">${esc(k)}</span> = ${esc(JSON.stringify(v))},`);
+    const lines = Object.entries(obj).map(([k, v]) => `    <span class="ak">${esc(k)}</span> = ${esc(JSON.stringify(v))},`);
     return `<span class="fn">${esc(name)}</span>(\n${lines.join("\n")}\n)`;
   }
   return `<span class="fn">${esc(name)}</span>(${esc(obj == null ? "" : String(obj))})`;
@@ -1062,7 +1187,8 @@ function partnersOf(e) {
 }
 function loadVideo(video, nv, e, tag) {
   tag.textContent = `${modeLong(e).toUpperCase()} · SEED ${e.seed ?? "—"}`;
-  tag.style.color = ACCENT[e.mode];
+  tag.style.setProperty("--tag", TAG_DOT[e.mode]);
+  video.parentElement.classList.toggle("has-video", !!e.video);
   if (e.video) {
     nv.hidden = true; video.hidden = false;
     if (video.getAttribute("src") !== e.video) { video.src = e.video; }
@@ -1077,13 +1203,13 @@ function openEpisode(id, opts = {}) {
   const e = BY_ID[id]; if (!e) return;
   P.ep = e; P.segs = segmentsOf(e); P.lastKey = ""; P.virtualStep = 0;
   document.documentElement.style.setProperty("--accent", ACCENT[e.mode]);
-  $("thTitle").textContent = `${e.task} · seed ${e.seed ?? "—"}`;
+  $("thTitle").replaceChildren(h("span", {}, e.task, ZH[e.task] ? h("span", {class: "zh"}, ZH[e.task]) : null, h("span", {class: "sd"}, `seed ${e.seed ?? "—"}`)));
   $("thBadges").replaceChildren(modeBadge(e), succBadge(e), verifyBadge(e));
   loadVideo(v1, $("nv1"), e, $("tag1"));
   $("dlBtn").hidden = !e.video; if (e.video) $("dlBtn").href = e.video;
   const partners = partnersOf(e);
   $("cmpWrap").hidden = !partners.length; $("cmpBtn").hidden = !partners.length;
-  $("cmpSel").replaceChildren(...partners.map(o => h("option", {value: o.id}, `${modeName(o.mode)} · seed ${o.seed}${o.video ? "" : " (no video)"}`)));
+  $("cmpSel").replaceChildren(...partners.map(o => h("option", {value: o.id}, `${o.mode === "privileged" ? "Privileged" : "Direct"} · s${o.seed}${o.video ? "" : " (no video)"}`)));
   P.partner = partners[0] || null;
   setCompare(!!opts.compare && !!P.partner);
   buildTrack(); buildEvents(); buildMeta(); buildDetailFrame();
@@ -1207,16 +1333,17 @@ function evTitle(e, ev) {
 }
 function buildEvents() {
   const e = P.ep, box = $("events");
-  const color = i => { const s = P.segs.find(s => s.events.includes(i)); return s ? s.color : "#5C6576"; };
+  const color = i => { const s = P.segs.find(s => s.events.includes(i)); return s ? s.color : "#7A8D82"; };
   P.rows = e.events.map((ev, i) => {
     const zero = ev.step_end <= ev.step_start;
     const detail = e.mode === "direct"
       ? [ev.code ? h("div", {class: "cd"}, ev.code) : null, ev.thought ? h("div", {class: "th"}, ev.thought.replace(/\*\*/g, "")) : null]
       : [ev.code ? h("div", {class: "cd"}, (ev.line_no ? `L${ev.line_no}  ` : "") + ev.code) : null, ev.summary ? h("div", {class: "th"}, ev.summary) : null];
+    // Recorded model text is rare when providers encrypt reasoning, so it is the only source marked per row.
+    const extras = e.mode === "direct" ? [...fbBadges(ev).slice(0, 2), ev.thought_source === "model" ? srcPill("model") : null] : [];
     return h("div", {class: "ev", onclick: () => seekEvent(i)},
       h("div", {class: "when"}, h("b", {}, zero ? `@ ${ev.step_start}` : `${ev.step_start} → ${ev.step_end}`), `${(ev.step_start / e.control_freq).toFixed(2)} s`),
-      h("div", {}, h("div", {class: "ttl"}, h("span", {class: "sw", style: `background:${color(i)}`}), evTitle(e, ev),
-          ...(e.mode === "direct" ? fbBadges(ev).slice(0, 2) : [])), ...detail));
+      h("div", {}, h("div", {class: "ttl"}, h("span", {class: "sw", style: `background:${color(i)}`}), evTitle(e, ev), ...extras), ...detail));
   });
   box.replaceChildren(...(P.rows.length ? P.rows : [h("div", {class: "empty-state"}, "No timeline events recorded.")]));
   $("evCount").textContent = `${e.events.length} events · click to seek`;
@@ -1224,8 +1351,9 @@ function buildEvents() {
 function buildMeta() {
   const e = P.ep, i = e.hdf5 || {}, v = e.verify || {};
   const cams = Object.entries(i.cameras || {}).map(([k, s]) => `${k} [${s.join("×")}]`).join("\n") || "—";
+  const err = verifyErr(v);
   const rows = [
-    ["Task", `${e.task}${e.native_task ? " (" + e.native_task + ")" : ""}`],
+    ["Task", `${e.task}${ZH[e.task] ? " · " + ZH[e.task] : ""}${e.native_task ? " (" + e.native_task + ")" : ""}`],
     ["Env ID", e.env_id || "—"],
     ["Mode", modeLong(e) + (e.model ? ` · ${e.model}` : "")],
     ["Seed", e.seed ?? "—"],
@@ -1237,7 +1365,7 @@ function buildMeta() {
     ["Extras", (i.extras || []).join(", ") || "—"],
     ["HDF5", `${i.file || e.stem} · ${fmtBytes(i.size_bytes)}${i.datasets ? " · " + i.datasets + " datasets" : ""}`],
     ["Schema", i.schema || "—"],
-    ["Replay verify", e.verify ? `${v.verified === true ? "✓ verified" : v.verified === false ? "✕ mismatch" : (v.status || "unknown")}${v.max_qpos_err != null ? " · max qpos err " + Number(v.max_qpos_err).toExponential(2) : ""}` : "no report entry"],
+    ["Replay verify", e.verify ? `${v.verified === true ? "✓ verified" : v.verified === false ? "✕ mismatch" : (v.status || "unknown")}${err != null ? " · max joint err " + Number(err).toExponential(2) + " rad" : ""}` : "no report entry"],
     ["Video", e.video ? `${fmtBytes(e.video_bytes)} · ${e.render ? e.render.frames + " frames @ " + e.render.fps + " fps, " + e.render.speed + "×" : "no render sidecar"}` : "not rendered"],
   ];
   if (e.instruction) rows.splice(3, 0, ["Instruction", e.instruction]);
@@ -1248,13 +1376,16 @@ function buildDetailFrame() {
   const e = P.ep;
   if (e.mode === "privileged") {
     const script = e.script && M.scripts[e.script];
-    $("detailHead").replaceChildren("Collection script", h("span", {class: "r mono", id: "lineR"}, script ? script.path : ""));
+    const baseName = script ? String(script.path || "").split("/").pop() : "";
+    $("detailHead").replaceChildren("Script", h("span", {class: "zh"}, "同步脚本"),
+      h("span", {class: "r mono", title: script ? script.path : ""}, h("span", {id: "lineR"}), baseName ? h("span", {class: "dim"}, baseName) : null));
     const code = h("div", {class: "code", id: "code"});
     (script ? script.lines : []).forEach((line, k) => code.append(h("div", {class: "ln", "data-l": k + 1}, h("span", {class: "no"}, String(k + 1)), h("span", {class: "tx", html: hlPython(line)}))));
     if (!script) code.append(h("div", {class: "ln"}, h("span", {class: "no"}, ""), h("span", {class: "tx"}, "No script source recorded in the timeline.")));
     $("detail").replaceChildren(code);
   } else {
-    $("detailHead").replaceChildren(`Model reasoning · ${e.model_label || M.model_label}`, h("span", {class: "r mono", id: "lineR"}, ""));
+    $("detailHead").replaceChildren(e.model_label || M.model_label, h("span", {class: "zh"}, "规划与调用"),
+      h("span", {class: "r mono"}, h("span", {id: "srcPill"}), h("span", {id: "lineR"})));
     $("detail").replaceChildren(h("div", {class: "thought", id: "thought"}), h("div", {class: "fb", id: "fbRow"}), h("div", {class: "call", id: "call"}));
   }
 }
@@ -1281,22 +1412,27 @@ function update(force) {
   if (!ev) now.replaceChildren(h("div", {class: "st muted"}, "Waiting for the first event…"));
   else {
     const chips = Object.entries(ev.telemetry || {}).slice(0, 6).map(([k, v]) => h("span", {class: "kv"}, `${k} `, h("b", {}, typeof v === "number" ? (Number.isInteger(v) ? v : v.toFixed(3)) : String(v))));
-    now.replaceChildren(
-      h("div", {class: "st"}, h("span", {class: "sw", style: `background:${seg ? seg.color : "#5C6576"};width:12px;height:12px;border-radius:50%`}),
+    now.replaceChildren(...[
+      h("div", {class: "st"}, h("span", {class: "sw", style: `background:${seg ? seg.color : "#7A8D82"};width:12px;height:12px;border-radius:50%`}),
         e.mode === "direct" ? evTitle(e, ev) : humanize(ev.stage), succNow ? h("span", {class: "badge ok"}, "✓ success") : null),
       ev.summary ? h("div", {class: "sm"}, ev.summary) : null,
-      chips.length ? h("div", {class: "chips"}, chips) : null);
+      chips.length ? h("div", {class: "chips"}, chips) : null,
+    ].filter(Boolean));
   }
   if (e.mode === "privileged") {
     const code = $("code"); if (!code) return;
     const ran = new Set(e.events.filter(x => x.step_start <= c.step && x.line_no).map(x => x.line_no));
     code.querySelectorAll(".ln").forEach(n => { const l = Number(n.dataset.l); n.classList.toggle("cur", ev && ev.line_no === l); n.classList.toggle("ran", ran.has(l)); });
-    $("lineR").textContent = ev && ev.line_no ? `line ${ev.line_no}` : "";
+    $("lineR").textContent = ev && ev.line_no ? `line ${ev.line_no} · ` : "";
     const cur = code.querySelector(".ln.cur");
     if (cur) { const top = cur.offsetTop - code.offsetTop - code.clientHeight / 2 + cur.offsetHeight / 2; code.scrollTo({top, behavior: force ? "auto" : "smooth"}); }
   } else {
     const th = $("thought"); if (!th) return;
+    const src = ev && ev.thought ? ev.thought_source : null;
+    th.classList.toggle("is-trace", src === "trace");
     th.innerHTML = ev && ev.thought ? mdLite(ev.thought) : `<p class="dim">${ev ? "No reasoning text recorded for this call." : "Model is reading the scene…"}</p>`;
+    const pill = srcPill(src);
+    $("srcPill").replaceChildren(...(pill ? [pill] : []));
     $("fbRow").replaceChildren(...(ev ? fbBadges(ev) : []));
     $("call").innerHTML = ev && ev.tool_name ? prettyArgs(ev.tool_name, ev.tool_args) : '<span class="dim">no tool call</span>';
     $("lineR").textContent = ev && ev.turn != null ? `turn #${ev.turn}` : "";
@@ -1304,7 +1440,7 @@ function update(force) {
 }
 
 /* boot */
-$("fSucc").addEventListener("click", ev => { ev.preventDefault(); state.succ = !state.succ; syncFilters(); });
+$("fSucc").addEventListener("click", () => { state.succ = !state.succ; syncFilters(); });
 $("fSeed").addEventListener("change", ev => { state.seed = ev.target.value; renderGrid(); });
 renderOverview(); renderMatrix(); syncFilters();
 const deep = new URLSearchParams(location.hash.slice(1)).get("ep");
