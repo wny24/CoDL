@@ -49,7 +49,7 @@ supplies third-party binaries, meshes and calibration as described in its
 Public support for **Franka** is **Coming soon**.
 
 `piper_x` provides a separate Piper-X Body runtime and environment adapter using
-the same Direct tools and `wholepath` contract. It includes an observation-only
+the shared Direct and Clean tools and `wholepath` contract. It includes an observation-only
 `readonly` tool profile and explicit per-station identity/calibration manifests.
 See [Piper-X](../uni_robot_agent/integrations/piper_x/README.md) for preparation,
 official CLI commands, migration details and hardware validation status.
@@ -141,8 +141,8 @@ See [runtime defaults](running.md#single-episode-cli) for capability selection.
 
 ### Clean robot tools
 
-All eight gripper integrations support `--tool-profile clean`: RoboDojo,
-RoboUse, RoboLab, RoboTwin, LIBERO-Plus, LIBERO-PRO, RMBench and CALVIN.
+RoboDojo, RoboUse, RoboLab, RoboTwin, LIBERO-Plus, LIBERO-PRO, RMBench, CALVIN
+and Piper-X support `--tool-profile clean`.
 The former `--tool-profile minimal` remains a compatibility alias; CLI and Python
 configuration resolve it to `clean`, including saved run metadata.
 It exposes `move`, `hold`, `capture_scene` and `finish`, reusing the same schemas, controllers,
@@ -155,11 +155,11 @@ skill writing, observation profiles and Code as Policy are rejected. Planner
 SDK native computation/file tools retain their existing configuration. Direct
 remains the default; Direct/Hybrid tool visibility and scheduling are unchanged.
 
-Start the environment with depth disabled (for example RoboDojo `--no-depth`).
+Start the environment with depth disabled (for example `--no-depth` on RoboDojo or Piper-X).
 An external `--env-url` must already describe a depth-disabled service. Clean
 supports calibrated RGB and cameras that explicitly declare no calibration;
 it does not expose a depth setting or silently change the connected service.
-Initial input includes RGB images, measured robot state and per-image calibration.
+Initial input includes RGB images, measured robot state and per-image calibration when available.
 Codex, Claude Code, Gemini CLI, OpenCode and Antigravity accept these images as
 multimodal user input. The shared artifact store retains images and snapshot
 manifests; `initial_observation.json` records the initial image/state references.
@@ -172,8 +172,8 @@ absolute `image_path`; image attachments remain unchanged. Snapshot artifact IDs
 are opaque references, not local image filenames. Other profiles retain
 `observation_path` and `camera_calibration`.
 
-All eight integrations publish robot reference files independently of the tool
-profile. Initial input lists their exact local paths, media types and SHA-256
+The eight simulator integrations listed above publish robot reference files
+independently of the tool profile. Initial input lists their exact local paths, media types and SHA-256
 hashes in `robot_resources`; the list is saved as `robot_resources.json` and
 returned by scene tools. Native agent file tools may read those exact paths.
 Existing `robot_calibration_path`, hash and `robot_manual` scene fields remain.
@@ -203,10 +203,11 @@ agent views, retain null matrices instead of fabricated geometry.
 
 ### Camera-calibration ablation
 
-For RoboDojo, add `--no-camera-calibration` at environment startup to disable
-camera intrinsics and extrinsics as well; this option requires `--no-depth`.
-Use `run --deploy local`, `deploy env`, or the native RoboDojo server. The environment
-declares `has_calibration=false`. RoboUse and RoboLab do not support this switch;
+For RoboDojo and Piper-X, add `--no-camera-calibration` at environment startup
+to omit camera intrinsics and extrinsics. This option requires `--no-depth`.
+For RoboDojo, use `run --deploy local`, `deploy env`, or the native RoboDojo server.
+For Piper-X, use the [native environment command](../uni_robot_agent/integrations/piper_x/README.md#clean-mode).
+The environment declares `has_calibration=false`. RoboUse and RoboLab do not support this switch;
 explicit calibration overrides are rejected for those integrations and for actor
 or SAM3 deployment. In `run --env-url` mode, configure the external service at
 startup instead; the agent connection cannot change its camera capabilities.
@@ -338,6 +339,45 @@ See [Hybrid extension and migration](hybrid.md), the
 [service profiles](services.md#openpi-deployment-profiles).
 
 ## Integration contract
+
+### RoboUniverse-Verified Direct
+
+Run the bridge inside the Harbor agent container with the official
+`roboenv_client` on `PYTHONPATH` and Uni's `benchmarks` extra installed.
+Pass the public trial instruction file, a fresh output directory, and (for
+dual-arm AgileX Piper packages) the offline arm-base frame table:
+
+```bash
+python -m uni_robot_agent.integrations.robouniverse.server \
+  --instruction-file /path/to/public/instruction.md \
+  --frame-table /path/to/dual_frames.json \
+  --output-dir /tmp/verified-bridge
+```
+
+Connect the planner with `--integration robouniverse --tool-profile direct
+--env-url http://127.0.0.1:18760 --no-sam3`.
+
+- **Instruction stripping & anti-bypass**: Verified appends a raw-client guide
+  under `## Operating this environment` to every task. `server.task_text()`
+  strips that section so the model does not bypass Uni's Direct tools, while
+  the system prompt forbids importing `roboenv`/`roboenv_client` or reading
+  `/opt/roboenv` and preserves the physics-settling reminder. At `finish`, the
+  adapter compares its executed step count against a fresh simulator `observe()`
+  and records `native_steps`, `simulator_steps`, and `bypassed_adapter`.
+- **Fail-closed layout dispatch**: `server.make_adapter()` inspects channel
+  names from `describe()` (never positional assumptions).
+  - *Single-arm Franka Panda (`adapter.py`)*: requires `joint_position_target`
+    with `panda_joint1..7` (rad) plus 1 or 2 metre finger channels sharing one
+    range, solved with limit-aware active-set damped least-squares IK.
+  - *Dual-arm AgileX Piper (`dual_adapter.py`)*: requires 6 radian joints plus
+    1 or 2 metre fingers per `left`/`right` arm (and optional `base_yaw` /
+    `pedestal_yaw` Z-turntable), resolved strictly via SHA-256 `describe_key`
+    lookup in `--frame-table` into a unified `dual_arm_world` frame.
+  - Any unrecognized layout or missing frame-table entry raises
+    `UnsupportedLayout` at startup; no robot geometry is ever guessed.
+- **Scope**: Harbor owns the simulator, step budget, and final verifier score.
+  This integration uses Uni's standard `DIRECT_TOOLS` and makes zero changes to
+  shared gripper or scene tools.
 
 Expose `get_integration_spec()` from an integration module. The
 [`IntegrationSpec` and `IntegrationSession` contracts](../uni_robot_agent/integrations/base.py)
