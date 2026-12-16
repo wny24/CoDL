@@ -23,6 +23,7 @@ htmlcov/
 /.agents/
 /.claude/
 /.codex/
+/CODEX_HANDOFF.md
 /a
 *.pid
 *.tmp
