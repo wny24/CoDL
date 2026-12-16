@@ -8,9 +8,9 @@ source licenses. No private dataset or credentials are bundled.
 
 | Deliverable under outputs/xhand-release | Contents |
 |---|---|
-| xhand-models.zip | Four selected models and three B comparators, native and training dependency locks, evaluation protocol, source, phased notes, training cost and loss inputs |
-| xhand-evaluation.zip | Final summaries, plots, recorded episodes, complete 20 Hz videos, traces, interruption evidence, training logs and protocol |
-| xhand-paper.zip | Standalone methods and results, figures in raster and vector formats, representative videos and tables |
+| xhand-models.zip | Four selected models and three B comparators, native and training dependency locks, both protocols, source, phased notes, training cost and loss inputs |
+| xhand-evaluation.zip | 150 original and 44 supplemental outcomes, both protocols, traces, 194 full videos, four partial attempts and combined analysis |
+| xhand-paper.zip | Combined 31-scene results, methods, PNG and SVG figures, paired B controls and 17 videos |
 | SHA256SUMS | SHA256 of each archive |
 | archives.csv | Archive byte counts and hashes |
 | files.csv | Every member, byte length and SHA256 by archive |
@@ -47,28 +47,62 @@ exact per-file digests and initialization arrays.
 
 ## Reading the evidence
 
-Start at [results.md](../outputs/p3/results.md). The primary denominator
-is the assigned scenes. The episode records retain seed, cohort, reserve
-index, possible duration peers, worker times, terminal reason and model
-hash. The sidecar NPZ files store measurements before action clipping and
-simulator-only diagnostics. Read the successful control count from
-`steps`. For LiftTray, `recorded_steps` also counts the supplemental
-40 actions. The last MP4 image is the state after the last recorded
-command. Standalone [examples](../outputs/p3/examples.md) are selected
-by the lowest B seed per outcome, with the [full video index](../outputs/p3/videos.md)
-available for every run. Failure examples are retained even for comparisons
-with zero successes. Interrupted partial recordings are separate from the
-completed video index.
+The primary [combined results](../outputs/p3-combined/results.md)
+cover 124 trials. The [video index](../outputs/p3-combined/videos.md)
+covers all 194 completed assignments. The original [P3 report](../outputs/p3/results.md)
+and [supplement](../outputs/p3-extra11/results.md) remain intact.
+The [paper](xhand-paper.md) discusses successes, failure modes and limits.
+Use the 20 paired B seeds for each baseline comparison. The 10 A trials
+and 60 baseline trials contribute no observations to the primary table.
 
-## Repository contents
+Episode records include native termination, clipping, wall times and
+initial object poses. The NPZ traces contain joint state and predictions
+before clipping. LiftTray videos continue for 40 ticks after success.
+The paper index selects the lowest seed for each outcome, task and
+batch, plus the anomalous native success on LiftTray seed 20005.
 
-The Git checkout contains the offline scripts, ACT dependency lock,
-phase reports and reproduction instructions. Links into `outputs/p3/`
-resolve locally after extracting the model and evaluation archives at
-the repository root. Raw datasets, weights, videos, archives and Python
-environments stay outside version control.
+## Reproduce without simulation
 
-From the project root, run `bash scripts/xhand/pipeline.sh verify` to
-check the frozen inputs after installing the dependencies and extracting
-the models. See [P3](xhand-p3.md) for the setup and separate commands
-for training, evaluation and rebuilding reports from saved records.
+Use a fresh directory for extraction to avoid overwriting local evidence.
+Install Python 3.11 and the ACT lock as described in [P3](xhand-p3.md).
+The full models and evaluation packages share identical protocol files.
+The paper ZIP is standalone and should be extracted separately.
+
+```bash
+# From the repository root, with both archives in RELEASE
+RELEASE=outputs/xhand-release
+(cd "$RELEASE" && sha256sum -c SHA256SUMS)
+unzip -n "$RELEASE/xhand-models.zip"
+unzip -n "$RELEASE/xhand-evaluation.zip"
+bash scripts/xhand/pipeline.sh combined
+.venv-act/bin/python scripts/xhand/p3_verify_release.py --out "$RELEASE"
+```
+
+Keep the four external checksum and CSV files with the three archives.
+The verifier checks member names, sizes, hashes, CRCs and duplicate paths,
+extracts to a temporary directory, removes six derived files in that copy,
+then reconstructs them from the 194 result records and traces. This runs
+without policy inference or access to raw demonstrations. The combined
+command writes only under `outputs/p3-combined/`. The original report
+and evaluate commands are unnecessary for this analysis.
+
+The supplement's historical driver and protocol are included in the
+model archive under `outputs/p3-extra11/`. The shared final weights
+are stored once under `outputs/p3/models/`. The combined command uses
+that copy directly. For the historical driver only, copy the four
+`<task>/final` folders to the matching supplemental models directory
+in an isolated checkout as explained in its README. The main branch of
+the offline pipeline still provides data conversion, training and P3
+commands documented in [P3](xhand-p3.md).
+
+To assemble another release after rebuilding the combined tables, use
+a new empty destination. Keep earlier ZIPs and manifests outside it.
+
+```bash
+.venv-act/bin/python scripts/xhand/p3_delivery.py --out outputs/release-copy
+.venv-act/bin/python scripts/xhand/p3_verify_release.py --out outputs/release-copy
+```
+
+The original local release is backed up under
+`outputs/xhand-release-backup-p3/`. All archives, model files, cached
+data, videos and environments remain outside version control.

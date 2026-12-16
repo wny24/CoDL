@@ -62,5 +62,6 @@ case "${1:-help}" in
     verify) "$T" "$F/p3.py" verify ;;
     evaluate) "$T" "$F/p3.py" run; report_all ;;
     report) report_all ;;
-    *) echo 'Usage: bash scripts/xhand/pipeline.sh {data|train|rebuild|verify|evaluate|report}'; exit 2 ;;
+    combined) "$T" "$F/p3_combined.py" ;;
+    *) echo 'Usage: bash scripts/xhand/pipeline.sh {data|train|rebuild|verify|evaluate|report|combined}'; exit 2 ;;
 esac

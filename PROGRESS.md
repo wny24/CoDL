@@ -200,3 +200,24 @@ RTX 4060 Laptop. GPU peaks below are PyTorch allocations for training.
   and [release and repository contents](docs/xhand-delivery.md).
   Rebuild reports with `bash scripts/xhand/pipeline.sh report`.
   Final suites are exhausted. No further experiments are scheduled.
+
+## Final paper analysis · two frozen cohorts
+
+The [paper](docs/xhand-paper.md) uses **77/124 (62.10%)** as its main
+result. After observing both batches, we combined the original 20 and
+supplemental 11 scenes for each task. Both seed lists had been fixed
+before their own rollouts. This reporting change used saved evidence only.
+
+| Task | P3 B | Supplement | Combined | 95% Wilson |
+|---|---:|---:|---:|---:|
+| Handover | 15/20 | 4/11 | 19/31 (61.29%) | 43.82–76.27% |
+| CanSortDual | 17/20 | 10/11 | 27/31 (87.10%) | 71.15–94.87% |
+| LaptopCleanup | 6/20 | 4/11 | 10/31 (32.26%) | 18.57–49.86% |
+| LiftTray | 14/20 | 7/11 | 21/31 (67.74%) | 50.14–81.43% |
+
+Ten reserved and 60 comparator trials remain separate. The paired
+comparison denominator stays at 20. Tray seed 20005 met native clearance
+after flying free at step 2. Continuous holds were 0/21. LaptopCleanup
+had zero sustained pinches. See [the combined tables](outputs/p3-combined/results.md)
+and [release instructions](docs/xhand-delivery.md). Run
+`bash scripts/xhand/pipeline.sh combined` to audit the 194 saved outcomes.

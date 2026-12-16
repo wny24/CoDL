@@ -238,7 +238,7 @@ def num(v):
     return "—" if v is None else f"{v:.2f}"
 
 
-def index(rows):
+def index(rows, destination=BASE):
     lines = [
         "# Video index",
         "",
@@ -264,7 +264,7 @@ def index(rows):
                     f"| {r['suite']} | {r['variant']} | {link} | {r['diagnosis']} | {r.get('steps', '—')} |"
                 )
         lines.append("")
-    (BASE / "videos.md").write_text("\n".join(lines))
+    (destination / "videos.md").write_text("\n".join(lines))
 
 
 def holding(rows):

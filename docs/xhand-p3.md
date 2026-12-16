@@ -1,5 +1,33 @@
 # P3 · XHAND final evaluation and handoff
 
+## Final paper analysis
+
+The [paper](xhand-paper.md) reports 77 successes on 124 new-scene
+trials (62.10%). The original 150-trial protocol below remains the
+historical P3 record. The later [supplement](../outputs/p3-extra11/protocol.json)
+assigned seeds 20000–20010 to the four final policies with SHA256
+`c6998f658c364edcfc1706783e0502d9c7f921c08ab9c4421199d3f3ff63c88b`.
+The decision to pool B and the supplement followed both evaluations.
+No results were discarded. The 10 reserved trials and 60 reference
+trials remain separate. Paired comparisons use the 20 B seeds only.
+
+Both batches call the same P3 worker and the same native seeded reset
+in sim.py. The supplement pins the original protocol hash. Comparing
+the full model records after changing only the suite list checks
+weight hashes, training statistics, calibration, qpos, qvel, policy
+configuration and execution override. The horizon and task mapping
+also agree. The two batches use the same sampling procedure. Identical
+empirical distributions are neither required nor assumed. Native source
+was unchanged relative to the original checkout. The archives do not
+independently attest every runtime binary at the time of each rollout.
+
+The [offline analysis](../scripts/xhand/p3_combined.py) checks every
+result against native termination, video timing, initial joint state and
+trace dimensions. Each task has 31 distinct initial pose fingerprints.
+The [combined tables](../outputs/p3-combined/results.md) include both
+batches separately. See [delivery instructions](xhand-delivery.md) for
+the offline reproduction and archive checks.
+
 ## Scope and provenance
 
 The four policies were chosen before P3. The [protocol](xhand-p3-protocol.md)

@@ -103,8 +103,8 @@ def reason(r):
     return "Sweep missed keyboard" if r["sweep"] else "Mouse not placed"
 
 
-def audit(row, spec, horizon):
-    folder = BASE / row["folder"]
+def audit(row, spec, horizon, base=BASE):
+    folder = base / row["folder"]
     video = folder / row["video"]
     n = row["steps"]
     extra = 40 if row["task"] == "LiftTray" and row["success"] else 0
@@ -159,14 +159,14 @@ def audit(row, spec, horizon):
     if row["task"] == "CanSortDual":
         check(row["success"] == (row["red_in"] and row["blue_in"]), "Bin subconditions")
     row.update(
-        video_path=str(video.relative_to(BASE)),
+        video_path=str(video.relative_to(base)),
         sim_s=n / 20,
         clip_rate=row["clipped_steps"] / n,
         joint_clip_rate=row["clipped_joint_values"] / (38 * n),
     )
 
 
-def collect(plan):
+def collect(plan, base=BASE, expected=150):
     rows = []
     for key, m in plan["models"].items():
         task, variant = key.split("/")
@@ -174,7 +174,7 @@ def collect(plan):
         for suite in m["suites"]:
             for i, record in enumerate(settings[suite]):
                 seed = record["seed"] if suite == "A" else record
-                path = BASE / "runs" / key / suite / str(seed) / "result.json"
+                path = base / "runs" / key / suite / str(seed) / "result.json"
                 r = read(path)
                 check(
                     (task, variant, suite, seed)
@@ -211,11 +211,11 @@ def collect(plan):
                         }
                     )
                 if r["reason"] in ("success", "timeout"):
-                    audit(r, m, settings["horizon"])
+                    audit(r, m, settings["horizon"], base)
                 fields.update(r, diagnosis=reason(r))
                 rows.append(fields)
     check(
-        len(rows) == len(list((BASE / "runs").rglob("result.json"))) == 150,
+        len(rows) == len(list((base / "runs").rglob("result.json"))) == expected,
         "Missing or duplicate assignments",
     )
     return rows
